@@ -571,7 +571,7 @@ public final class PlayerWarpCommand extends AbstractPlayerCommand {
         com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
         if (transform != null && transform.getPosition() != null) {
             com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-            backManager.recordLocation(playerRef.getUuid(), world.getName(),
+            backManager.recordLocation("warp",playerRef.getUuid(), world.getName(),
                     transform.getPosition().x(), transform.getPosition().y(), transform.getPosition().z(),
                     rot == null ? 0F : rot.y(), rot == null ? 0F : rot.x());
         }

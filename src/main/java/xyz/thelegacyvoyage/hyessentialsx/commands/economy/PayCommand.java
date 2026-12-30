@@ -77,14 +77,11 @@ public final class PayCommand extends AbstractPlayerCommand {
             Messages.errKey(context, "economy.pay.usage", Map.of());
             return;
         }
-        if (!cooldowns.apply(playerRef, CooldownKeys.PAY)) {
-            return;
-        }
-        PayUI ui = new PayUI(playerRef, economy, audit);
+        PayUI ui = new PayUI(playerRef, economy, audit, cooldowns);
         ui.open(player, ref, store);
     }
 
-    private void pay(@Nonnull CommandContext context,
+    public void pay(@Nonnull CommandContext context,
                      @Nonnull PlayerRef playerRef,
                      @Nullable PlayerRef target,
                      @Nonnull String amountRaw) {
@@ -111,14 +108,14 @@ public final class PayCommand extends AbstractPlayerCommand {
             return;
         }
 
-        if (!cooldowns.apply(playerRef, CooldownKeys.PAY)) {
+        if (!economy.transfer(playerRef.getUuid(), target.getUuid(), amount, commandPrice)) {
+            Messages.errKey(context, "economy.transaction_failed", Map.of());
             return;
         }
-        if (!economy.withdraw(playerRef.getUuid(), amount)) {
-            Messages.errKey(context, "economy.insufficient_funds", Map.of());
-            return;
-        }
-        economy.deposit(target.getUuid(), amount);
+        economy.flow(playerRef.getUuid(),"REMOVE_PAYMENT_FEE",commandPrice);
+        cooldowns.recordUse(playerRef, CooldownKeys.PAY);
+        if (commandPrice > 0) Messages.okKey(context, "command.price.charged",
+                Map.of("command", "/pay", "price", economy.formatAmount(commandPrice)));
 
         String formatted = economy.formatAmount(amount);
         Messages.okKey(context, "economy.pay.sent", Map.of(

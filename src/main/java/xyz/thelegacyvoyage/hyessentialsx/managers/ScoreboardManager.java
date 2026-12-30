@@ -58,6 +58,8 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 public final class ScoreboardManager {
+    private ServerActivities activities;
+    public void activities(ServerActivities a) { activities=a; }
 
     private static final int INITIAL_DELAY_MS = 500;
     private static final int MAX_PLAYER_OFFSET = 500;
@@ -375,6 +377,11 @@ public final class ScoreboardManager {
         AdvancedProfile profile = resolveAdvancedProfile(playerRef, world, placeholders);
         AdvancedPage activePage = resolveAdvancedPage(playerRef.getUuid(), profile);
         List<String> resolvedLines = resolveScoreboardLines(playerRef, placeholders, profile, activePage);
+        String event=activities==null?"":activities.score(playerRef.getUuid());
+        if (!event.isEmpty()) {
+            resolvedLines=new ArrayList<>(resolvedLines);
+            resolvedLines.addFirst(event);
+        }
 
         int lineHeight = config.getScoreboardLineHeight();
         int lineSpacing = config.getScoreboardLineSpacing();

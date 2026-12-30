@@ -10,6 +10,8 @@ import xyz.thelegacyvoyage.hyessentialsx.util.CommandSenderUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.CooldownKeys;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 
+import xyz.thelegacyvoyage.hyessentialsx.managers.VanishManager;
+import xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil;
 import javax.annotation.Nonnull;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,12 +22,16 @@ public final class ListCommand extends CommandBase {
     private static final String BYPASS_PERMISSION = "hyessentialsx.list.bypass";
 
     private final CommandCooldownManager cooldowns;
+    private final VanishManager vanish;
+    private final xyz.thelegacyvoyage.hyessentialsx.managers.AfkManager afk;
     private final NicknameManager nicknames;
 
     public ListCommand(@Nonnull CommandCooldownManager cooldowns,
-                       @Nonnull NicknameManager nicknames) {
+                       @Nonnull NicknameManager nicknames, @Nonnull VanishManager vanish, xyz.thelegacyvoyage.hyessentialsx.managers.AfkManager afk) {
         super("list", "Shows all online players");
         this.cooldowns = cooldowns;
+        this.vanish = vanish;
+        this.afk = afk;
         this.nicknames = nicknames;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
@@ -53,11 +59,13 @@ public final class ListCommand extends CommandBase {
         }
 
         List<String> names = new ArrayList<>();
+        boolean seeHidden = CommandPermissionUtil.hasPermission(context.sender(), "hyessentialsx.vanish.others");
         for (PlayerRef ref : Universe.get().getPlayers()) {
-            names.add(nicknames.displayName(ref));
+            if (!vanish.visibleInList(actor == null ? null : actor.getUuid(), ref.getUuid(), seeHidden)) continue;
+            names.add(nicknames.displayName(ref)+(afk.isAfk(ref.getUuid())?" [AFK]":""));
         }
 
-        Messages.send(context, Messages.tr(null, "list.format", java.util.Map.of(
+        Messages.send(context, Messages.tr(actor, "list.format", java.util.Map.of(
                 "count", String.valueOf(names.size()),
                 "players", String.join(", ", names)
         )));

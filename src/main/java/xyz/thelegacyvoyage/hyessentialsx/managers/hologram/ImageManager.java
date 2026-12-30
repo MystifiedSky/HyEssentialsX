@@ -90,13 +90,17 @@ public class ImageManager {
    public static void refreshPackBeforeLoad(@Nonnull Path dataFolder, @Nonnull HytaleLogger logger) {
       ImageManager generator = new ImageManager(dataFolder.resolve("holograms"), logger);
       Path pack = generator.modsFolder.resolve(ASSETS_ZIP_NAME);
-      if (!Files.isRegularFile(pack, LinkOption.NOFOLLOW_LINKS)) {
+      // Restored image sources need their missing ZIP before the server scans mods.
+      // Leave brand-new installs to initialize() so it can create the source directory.
+      boolean missing = Files.notExists(pack, LinkOption.NOFOLLOW_LINKS);
+      if (missing ? !Files.isDirectory(generator.imagesFolder)
+                  : !Files.isRegularFile(pack, LinkOption.NOFOLLOW_LINKS)) {
          return;
       }
       String version = PluginInfoUtil.getVersion();
       String serverVersion = PluginInfoUtil.getServerVersion();
       if ("unknown".equals(version) || "unknown".equals(serverVersion)
-              || isAssetPackCurrent(pack, version, serverVersion)) {
+              || (!missing && isAssetPackCurrent(pack, version, serverVersion))) {
          return;
       }
       logger.at(Level.INFO).log("Refreshing " + ASSETS_ZIP_NAME + " before Hytale loads asset packs.");
@@ -109,6 +113,8 @@ public class ImageManager {
          this.logger.at(Level.INFO).log("Mods folder: " + String.valueOf(this.modsFolder.toAbsolutePath()));
          this.logger.at(Level.INFO).log("Assets zip location: " + String.valueOf(this.modsFolder.resolve(ASSETS_ZIP_NAME)));
          if (!Files.exists(this.imagesFolder, new LinkOption[0])) {
+            if (Files.exists(this.modsFolder.resolve(ASSETS_ZIP_NAME)))
+               throw new IOException("Image source folder unavailable; existing asset pack preserved: " + this.imagesFolder);
             Files.createDirectories(this.imagesFolder);
             this.logger.at(Level.INFO).log("Created images folder at: " + String.valueOf(this.imagesFolder));
             this.createReadme();
@@ -152,7 +158,7 @@ public class ImageManager {
          var10000.log("Image system initialized. " + var10001 + " images registered, " + this.imageRegistry.values().stream().filter((i) -> {
             return i.loaded;
          }).count() + " loaded.");
-      } catch (IOException var5) {
+      } catch (IOException | java.io.UncheckedIOException var5) {
          this.logger.at(Level.WARNING).log("Failed to initialize image manager: " + var5.getMessage());
       }
 
@@ -160,76 +166,50 @@ public class ImageManager {
 
    private List<ImageManager.ImageFileInfo> scanImageFiles() {
       List<ImageManager.ImageFileInfo> result = new ArrayList<>();
-      if (!Files.exists(this.imagesFolder, new LinkOption[0])) {
-         return result;
-      }
-
-      try (Stream<Path> files = Files.list(this.imagesFolder)) {
-         files.filter((p) -> !Files.isDirectory(p, new LinkOption[0]))
-              .filter((p) -> {
-                 String name = p.getFileName().toString().toLowerCase();
-                 return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg");
-              })
-              .forEach((p) -> {
-                 ImageManager.ImageFileInfo info = this.processImageFile(p, ASSET_PREFIX);
-                 if (info != null) {
-                    result.add(info);
-                 }
-              });
-      } catch (IOException var7) {
-         this.logger.at(Level.WARNING).log("Failed to scan images folder: " + var7.getMessage());
-      }
-
-      try (Stream<Path> dirs = Files.list(this.imagesFolder)) {
-         dirs.filter((p) -> Files.isDirectory(p, new LinkOption[0]))
-             .filter((p) -> p.getFileName().toString().startsWith("gif_"))
-             .forEach((gifDir) -> {
-                try (Stream<Path> frames = Files.list(gifDir)) {
-                   frames.filter((p) -> !Files.isDirectory(p, new LinkOption[0]))
-                         .filter((p) -> p.getFileName().toString().toLowerCase().endsWith(".png"))
-                         .sorted()
-                         .forEach((frameFile) -> {
-                            ImageManager.ImageFileInfo info = this.processImageFile(frameFile, GifManager.getAssetPrefix());
-                            if (info != null) {
-                               result.add(info);
-                            }
-                         });
-                } catch (IOException var8) {
-                   this.logger.at(Level.WARNING).log("Failed to scan gif folder: " + var8.getMessage());
-                }
-             });
-      } catch (IOException var6) {
-         this.logger.at(Level.WARNING).log("Failed to scan gif directories: " + var6.getMessage());
-      }
-
-      return result;
-   }
-
-   @Nullable
-   private ImageManager.ImageFileInfo processImageFile(@Nonnull Path imageFile, @Nonnull String assetPrefix) {
       try {
-         String fileName = imageFile.getFileName().toString();
-         String baseName = fileName.substring(0, fileName.lastIndexOf(46));
-         String imageName = baseName.toLowerCase().replaceAll("[^a-z0-9_]", "_");
-         String modelAssetId = assetPrefix + this.capitalize(imageName);
-         String textureFileName = modelAssetId + ".png";
-         String texturePath = "Characters/HologramService/" + textureFileName;
-         BufferedImage image = ImageIO.read(imageFile.toFile());
-         if (image == null) {
-            this.logger.at(Level.WARNING).log("Could not read image: " + fileName);
-            return null;
-         } else {
-            return new ImageManager.ImageFileInfo(imageFile, imageName, modelAssetId, texturePath, image.getWidth(), image.getHeight());
+         if (Files.notExists(this.imagesFolder)) {
+            if (Files.exists(this.modsFolder.resolve(ASSETS_ZIP_NAME)))
+               throw new IOException("Image source folder is missing; refusing to replace the existing pack: " + this.imagesFolder);
+            return result;
          }
-      } catch (IOException var10) {
-         Api var10000 = this.logger.at(Level.WARNING);
-         String var10001 = String.valueOf(imageFile.getFileName());
-         var10000.log("Failed to process image: " + var10001 + ": " + var10.getMessage());
-         return null;
+         try (Stream<Path> paths = Files.list(this.imagesFolder)) {
+            for (Path path : paths.toList()) {
+               if (Files.isDirectory(path)) {
+                  if (!path.getFileName().toString().startsWith("gif_")) continue;
+                  try (Stream<Path> frames = Files.list(path)) {
+                     for (Path frame : frames.sorted().toList()) {
+                        if (frame.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png"))
+                           result.add(this.processImageFile(frame, GifManager.getAssetPrefix()));
+                     }
+                  }
+               } else if (isImagePath(path)) {
+                  result.add(this.processImageFile(path, ASSET_PREFIX));
+               }
+            }
+         }
+         return result;
+      } catch (IOException failure) {
+         throw new java.io.UncheckedIOException("Image source scan failed", failure);
       }
    }
 
-   public void generateAssetsZip() {
+   private static boolean isImagePath(Path path) {
+      String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+      return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg");
+   }
+
+   private ImageManager.ImageFileInfo processImageFile(@Nonnull Path imageFile, @Nonnull String assetPrefix) throws IOException {
+      String fileName = imageFile.getFileName().toString();
+      String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
+      String imageName = baseName.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
+      String modelAssetId = assetPrefix + this.capitalize(imageName);
+      BufferedImage image = ImageIO.read(imageFile.toFile());
+      if (image == null) throw new IOException("Cannot decode image: " + imageFile);
+      return new ImageManager.ImageFileInfo(imageFile, imageName, modelAssetId,
+              "Characters/HologramService/" + modelAssetId + ".png", image.getWidth(), image.getHeight());
+   }
+
+   public synchronized void generateAssetsZip() {
       Path assetsZip = this.modsFolder.resolve(ASSETS_ZIP_NAME);
       Path tempZip = null;
       this.logger.at(Level.INFO).log("=== Generating " + ASSETS_ZIP_NAME + " ===");
@@ -304,6 +284,19 @@ public class ImageManager {
          }
 
          zos.close();
+         if (Files.exists(assetsZip)) {
+            Path backupFolder = this.modsFolder.toAbsolutePath().getParent().resolve("HyEssentialsX-backups");
+            Files.createDirectories(backupFolder);
+            Path backup = backupFolder.resolve(ASSETS_ZIP_NAME + ".previous");
+            Path stagedBackup = Files.createTempFile(backupFolder, "assets-backup-", ".tmp");
+            try {
+               Files.copy(assetsZip, stagedBackup, StandardCopyOption.REPLACE_EXISTING);
+               moveReplacing(stagedBackup, backup);
+            } finally {
+               Files.deleteIfExists(stagedBackup);
+            }
+            this.logRemovedTextures(assetsZip, tempZip, backup);
+         }
          boolean replacedWhileLocked = moveReplacing(tempZip, assetsZip);
          tempZip = null;
          this.assetPackRestartRequired = true;
@@ -313,7 +306,7 @@ public class ImageManager {
          }
          this.logger.at(Level.INFO).log("=== Successfully created " + ASSETS_ZIP_NAME + " ===");
          this.logger.at(Level.INFO).log("Contains " + imageFiles.size() + " custom image(s) (with billboard variants)");
-      } catch (IOException var25) {
+      } catch (IOException | java.io.UncheckedIOException var25) {
          this.logger.at(Level.SEVERE).withCause(var25).log("Failed to generate assets zip: " + var25.getMessage());
       } finally {
          if (tempZip != null) {
@@ -462,7 +455,7 @@ public class ImageManager {
             return null;
          }
          ByteArrayOutputStream output = new ByteArrayOutputStream();
-         ImageIO.write(image, "png", output);
+         if (!ImageIO.write(image, "png", output)) throw new IOException("PNG encoder unavailable");
          return output.toByteArray();
       } catch (IOException var4) {
          this.logger.at(Level.WARNING).log("Failed to convert image to PNG: " + file.getFileName() + ": " + var4.getMessage());
@@ -477,7 +470,7 @@ public class ImageManager {
          zos.write(pngBytes);
          zos.closeEntry();
       } else {
-         this.addFileToZip(zos, file, zipPath);
+         throw new IOException("Cannot decode image while generating pack: " + file);
       }
    }
 
@@ -487,40 +480,28 @@ public class ImageManager {
       zos.closeEntry();
    }
 
-   private void addScoreboardTexturesToZip(ZipOutputStream zos) {
-      Path scoreboardFolder = this.resolveScoreboardFolder();
-      if (scoreboardFolder == null || !Files.exists(scoreboardFolder, new LinkOption[0])) {
-         return;
+   private void addScoreboardTexturesToZip(ZipOutputStream zos) throws IOException {
+      Path folder = this.resolveScoreboardFolder();
+      if (folder == null || Files.notExists(folder)) return;
+      try (Stream<Path> paths = Files.list(folder)) {
+         for (Path path : paths.toList()) {
+            if (!isImagePath(path)) continue;
+            String token = this.sanitizeScoreboardToken(path.getFileName().toString());
+            this.addImageToZip(zos, path, SCOREBOARD_ASSET_PREFIX + (token.isEmpty() ? "logo" : token) + ".png");
+         }
       }
+   }
 
-      try (Stream<Path> files = Files.list(scoreboardFolder)) {
-         files.filter((p) -> !Files.isDirectory(p, new LinkOption[0]))
-              .filter((p) -> {
-                 String name = p.getFileName().toString().toLowerCase();
-                 return name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg");
-              })
-              .forEach((p) -> {
-                 try {
-                    String token = this.sanitizeScoreboardToken(p.getFileName().toString());
-                    if (token.isEmpty()) {
-                       token = "logo";
-                    }
-                    String zipPath = SCOREBOARD_ASSET_PREFIX + token + ".png";
-                    byte[] pngBytes = this.readImageAsPng(p);
-                    if (pngBytes != null) {
-                       zos.putNextEntry(new ZipEntry(zipPath));
-                       zos.write(pngBytes);
-                       zos.closeEntry();
-                    } else {
-                       this.logger.at(Level.WARNING).log("Failed to convert scoreboard image to PNG: " + p.getFileName());
-                    }
-                 } catch (Exception var6) {
-                    this.logger.at(Level.WARNING).log("Failed to add scoreboard texture: " + p.getFileName() + ": " + var6.getMessage());
-                 }
-              });
-      } catch (IOException var4) {
-         this.logger.at(Level.WARNING).log("Failed to scan scoreboard textures: " + var4.getMessage());
+   private void logRemovedTextures(Path previous, Path replacement, Path backup) throws IOException {
+      Set<String> removed = new java.util.TreeSet<>();
+      try (ZipFile oldZip = new ZipFile(previous.toFile()); ZipFile newZip = new ZipFile(replacement.toFile())) {
+         oldZip.stream().map(ZipEntry::getName)
+                 .filter(name -> name.endsWith(".png") && (name.startsWith("Common/Characters/HologramService/") || name.startsWith(SCOREBOARD_ASSET_PREFIX)))
+                 .filter(name -> newZip.getEntry(name) == null).forEach(removed::add);
       }
+      this.logger.at(removed.isEmpty() ? Level.INFO : Level.WARNING).log(
+              "Asset pack replacement removes " + removed.size() + " custom texture(s): " + removed
+                      + "; previous pack retained at " + backup);
    }
 
    @Nullable
@@ -747,8 +728,14 @@ public class ImageManager {
 
    public void reload(boolean liveReload) {
       this.logger.at(Level.INFO).log("Reloading image registry...");
+      List<ImageManager.ImageFileInfo> imageFiles;
+      try {
+         imageFiles = this.scanImageFiles();
+      } catch (java.io.UncheckedIOException failure) {
+         this.logger.at(Level.SEVERE).withCause(failure).log("Image reload aborted; existing registry and pack preserved.");
+         return;
+      }
       this.imageRegistry.clear();
-      List<ImageManager.ImageFileInfo> imageFiles = this.scanImageFiles();
       Iterator var3 = imageFiles.iterator();
 
       while(var3.hasNext()) {

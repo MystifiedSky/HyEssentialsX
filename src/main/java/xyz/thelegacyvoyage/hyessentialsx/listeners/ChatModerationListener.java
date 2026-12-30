@@ -39,11 +39,13 @@ public final class ChatModerationListener {
     private final AdminChatManager adminChatManager;
     private final ConfigManager config;
     private final NicknameManager nicknames;
+    private final xyz.thelegacyvoyage.hyessentialsx.managers.CommunityManager community;
 
     public ChatModerationListener(@Nonnull MuteManager muteManager,
                                   @Nonnull AdminChatManager adminChatManager,
                                   @Nonnull ConfigManager config,
-                                  @Nonnull NicknameManager nicknames) {
+                                  @Nonnull NicknameManager nicknames, xyz.thelegacyvoyage.hyessentialsx.managers.CommunityManager community) {
+        this.community = community;
         this.muteManager = muteManager;
         this.adminChatManager = adminChatManager;
         this.config = config;
@@ -75,10 +77,13 @@ public final class ChatModerationListener {
             }
 
             if (adminChatManager.isEnabled(sender.getUuid())) {
-                if (!config.isAdminChatEnabled()) {
+                event.setCancelled(true);
+                if (!config.isAdminChatEnabled() || !hasAdminChatPermission(sender)) {
+                    clearChatContent(event);
+                    adminChatManager.clear(sender.getUuid());
+                    Messages.sendPrefixedKey(sender, "adminchat.disabled_toggle", java.util.Map.of());
                     return;
                 }
-                event.setCancelled(true);
                 String msg = event.getContent();
                 if (msg == null) msg = "";
                 clearChatContent(event);
@@ -97,6 +102,8 @@ public final class ChatModerationListener {
                 return;
             }
 
+            community.filter(event);
+            if (event.isCancelled()) return;
             String raw = event.getContent();
             if (raw == null) raw = "";
 
@@ -129,7 +136,7 @@ public final class ChatModerationListener {
             String content = message != null ? message : "";
             String baseWithToken = formattedBase.replace("{message}", MESSAGE_TOKEN);
             String resolvedBase = PlaceholderApiUtil.applyString(sender, baseWithToken);
-            String resolved = resolvedBase.replace(MESSAGE_TOKEN, content);
+            String resolved = resolvedBase.replace(MESSAGE_TOKEN, community.decorate(sender,content));
             return Messages.m(resolved);
         });
     }

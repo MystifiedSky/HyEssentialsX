@@ -50,6 +50,7 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
     @Nullable
     private final UiBackTarget backTarget;
     private ShopModel shop;
+    private final TradeOffers offers=new TradeOffers();
     private int page;
     private String search = "";
     private String filter = "all";
@@ -126,10 +127,13 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
             }
             case "buy" -> {
                 if (data.tradeIndex != null) {
-                    int idx = parseIndex(data.tradeIndex);
+                    if (!ref.isValid() || ref.getStore()!=store || playerRef.getReference()!=ref) return;
+                    int idx=offers.consume(shop,data.tradeIndex);
+                    if (idx<0) { refresh(ref,store); return; }
                     if (idx >= 0) {
                         int quantity = parseQuantity(data.quantity);
                         if (quantity < 0) {
+                            refresh(ref,store);
                             sendInvalidQuantity();
                             return;
                         }
@@ -157,6 +161,7 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
                          @Nonnull UICommandBuilder cmd,
                          @Nonnull UIEventBuilder evt) {
         reloadShop();
+        offers.reset();
         cmd.set("#ShopTitle.Text", shop.getDisplayName());
         cmd.set("#WalletBalance.Text", economy.isEnabled() ? economy.formatAmount(economy.getBalance(playerRef.getUuid())) : "Disabled");
         cmd.set("#ShopSearchInput.Value", search);
@@ -319,7 +324,7 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
                     cardSelector + " #TradeButton",
                     new EventData()
                             .append("Action", "buy")
-                            .append("Trade", String.valueOf(view.index()))
+                            .append("Trade", offers.issue(shop,view.index()))
                             .append("Quantity", "1"),
                     false
             );
@@ -465,7 +470,7 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
                 cardSelector + " #" + buttonId,
                 new EventData()
                         .append("Action", "buy")
-                        .append("Trade", String.valueOf(tradeIndex))
+                        .append("Trade", offers.issue(shop,tradeIndex))
                         .append("Quantity", String.valueOf(Math.min(quantity, getMaxTradeQuantity()))),
                 false
         );
@@ -482,146 +487,100 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
         return InventoryUtil.hasItems(inventory, scaled.getCostItems());
     }
 
+    public void commandTrade(Ref<EntityStore> ref,Store<EntityStore> store,int index,int quantity,
+                             com.hypixel.hytale.server.core.inventory.container.ItemContainer source) {
+        if (quantity<1 || quantity>getMaxTradeQuantity()) return;
+        executeTrade(ref,store,index,quantity,source);
+    }
+
+    private void executeTrade(Ref<EntityStore> ref, Store<EntityStore> store,int tradeIndex,int quantity) {
+        executeTrade(ref,store,tradeIndex,quantity,null);
+    }
+
     private void executeTrade(@Nonnull Ref<EntityStore> ref,
                               @Nonnull Store<EntityStore> store,
                               int tradeIndex,
-                              int quantity) {
-        if (tradeIndex < 0 || tradeIndex >= shop.getTrades().size()) return;
-        ShopTradeModel trade = shop.getTrades().get(tradeIndex);
-        ShopTradeModel scaledTrade = ShopTradeQuantityUtil.scaleTrade(trade, quantity);
-        if (shouldResetStock(shop)) {
-            resetStock(shop);
-        }
-        if (!hasStock(trade, quantity)) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
-            return;
-        }
-        if (!shop.isOpen()) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.closed", java.util.Map.of());
-            return;
-        }
-        if (!trade.isEnabled()) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.disabled", java.util.Map.of());
-            return;
-        }
-
-        Player player = store.getComponent(ref, Player.getComponentType());
-        if (player == null) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_failed", java.util.Map.of());
-            return;
-        }
-        Inventory inventory = player.getInventory();
-        if (inventory == null) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_failed", java.util.Map.of());
-            return;
-        }
-
-        if (trade.isMoneyTrade() && trade.isSellTrade()) {
-            if (!economy.isEnabled()) {
-                Messages.sendPrefixedKey(playerRef, "shop.trade.economy_disabled", java.util.Map.of());
+                              int quantity, com.hypixel.hytale.server.core.inventory.container.ItemContainer source) {
+        synchronized (shop) {
+            String use=shop.getUsePermission();
+            if (shopManager.getShop(shop.getName())!=shop || (!use.isBlank() &&
+                    !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(playerRef,use)
+                    && !(use.equalsIgnoreCase(ShopManager.DEFAULT_USE_PERMISSION) &&
+                        xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(playerRef,ShopManager.LEGACY_USE_PERMISSION)))) {
+                Messages.sendPrefixedKey(playerRef,"shop.trade.closed",java.util.Map.of()); return;
+            }
+            if (tradeIndex < 0 || tradeIndex >= shop.getTrades().size()) return;
+            ShopTradeModel trade = shop.getTrades().get(tradeIndex);
+            if (!ShopTradeQuantityUtil.canScale(trade,quantity)) {
+                Messages.sendPrefixedKey(playerRef,"shop.trade.inventory_failed",java.util.Map.of());
                 return;
             }
-            if (!hasMoneyStock(trade, quantity)) {
-                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_funds", java.util.Map.of());
+            ShopTradeModel scaledTrade = ShopTradeQuantityUtil.scaleTrade(trade, quantity);
+            if (shouldResetStock(shop)) {
+                resetStock(shop);
+            }
+            if (!hasStock(trade, quantity)) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
                 return;
             }
-            if (!InventoryUtil.hasItems(inventory, scaledTrade.getCostItems())) {
+            if (!shop.isOpen()) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.closed", java.util.Map.of());
+                return;
+            }
+            if (!trade.isEnabled()) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.disabled", java.util.Map.of());
+                return;
+            }
+
+            Player player = store.getComponent(ref, Player.getComponentType());
+            if (player == null) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_failed", java.util.Map.of());
+                return;
+            }
+            Inventory inventory = player.getInventory();
+            if (inventory == null) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_failed", java.util.Map.of());
+                return;
+            }
+
+            boolean sold = trade.isMoneyTrade() && trade.isSellTrade();
+            if (!shopManager.getStorage().isShopStorageAvailable()) {
+                Messages.sendPrefixedKey(playerRef, "shop.trade.closed", java.util.Map.of());
+                return;
+            }
+            if ((!trade.isMoneyTrade() || sold) && !InventoryUtil.hasItems(inventory, scaledTrade.getCostItems())) {
                 Messages.sendPrefixedKey(playerRef, "shop.trade.missing_items", java.util.Map.of());
                 return;
             }
-            if (!InventoryUtil.removeItems(inventory, scaledTrade.getCostItems())) {
-                Messages.sendPrefixedKey(playerRef, "shop.trade.remove_failed", java.util.Map.of());
-                return;
-            }
-            economy.deposit(playerRef.getUuid(), scaledTrade.getMoneyCost());
-            applyMoneyStockChange(trade, false, quantity);
-            applyStockChange(trade, true, quantity);
-            restockMatchingTrades(trade, quantity);
-            shopManager.saveShop(shop);
-            Messages.sendPrefixed(playerRef, formatTradeMessage(scaledTrade));
-            return;
-        }
-
-        if (trade.isMoneyTrade()) {
-            if (!economy.isEnabled()) {
-                Messages.sendPrefixedKey(playerRef, "shop.trade.economy_disabled", java.util.Map.of());
-                return;
-            }
-            long cost = scaledTrade.getMoneyCost();
-            if (economy.getBalance(playerRef.getUuid()) < cost) {
+            if (trade.isMoneyTrade() && !sold && economy.getBalance(playerRef.getUuid()) < scaledTrade.getMoneyCost()) {
                 Messages.sendPrefixedKey(playerRef, "shop.trade.insufficient_funds", java.util.Map.of());
                 return;
             }
-            if (!economy.withdraw(playerRef.getUuid(), cost)) {
+            if (trade.isMoneyTrade() && (!economy.isEnabled() || !economy.isAvailable(playerRef.getUuid())
+                    || (sold && (!hasMoneyStock(trade, quantity) || !economy.canCredit(playerRef.getUuid(), scaledTrade.getMoneyCost()))))) {
                 Messages.sendPrefixedKey(playerRef, "shop.trade.payment_failed", java.util.Map.of());
                 return;
             }
-            applyMoneyStockChange(trade, true, quantity);
-            List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow =
-                    InventoryUtil.addItemsWithOverflow(inventory, scaledTrade.getRewardItems());
-            if (!overflow.isEmpty()) {
-                dropOverflow(player, overflow);
+            var container = InventoryUtil.getCombinedInventory(inventory);
+            boolean success = container != null && xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.run(
+                    List.of(container), () -> {
+                        if (source!=null && sold) {
+                            if (!xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.remove(source,scaledTrade.getCostItems())) return false;
+                        } else if (!InventoryUtil.removeItems(inventory, trade.isMoneyTrade() && !sold ? List.of() : scaledTrade.getCostItems())) return false;
+                        if (!InventoryUtil.addItemStacksAtomically(inventory, sold ? List.of() : InventoryUtil.shopStacks(scaledTrade.getRewardItems()))) return false;
+                        return !trade.isMoneyTrade() || (sold ? economy.tryDeposit(playerRef.getUuid(), scaledTrade.getMoneyCost())
+                                : economy.withdraw(playerRef.getUuid(), scaledTrade.getMoneyCost()));
+                    });
+            if (!success) {
                 Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_full", java.util.Map.of());
-            }
-            applyStockChange(trade, false, quantity);
-            shopManager.saveShop(shop);
-            Messages.sendPrefixed(playerRef, formatTradeMessage(scaledTrade));
-            return;
-        }
-
-        if (!InventoryUtil.hasItems(inventory, scaledTrade.getCostItems())) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.missing_items", java.util.Map.of());
-            return;
-        }
-        if (!InventoryUtil.removeItems(inventory, scaledTrade.getCostItems())) {
-            Messages.sendPrefixedKey(playerRef, "shop.trade.remove_failed", java.util.Map.of());
-            return;
-        }
-
-        List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow =
-                InventoryUtil.addItemsWithOverflow(inventory, scaledTrade.getRewardItems());
-        if (!overflow.isEmpty()) {
-            dropOverflow(player, overflow);
-            Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_full", java.util.Map.of());
-        }
-        applyStockChange(trade, false, quantity);
-        shopManager.saveShop(shop);
-        Messages.sendPrefixed(playerRef, formatTradeMessage(scaledTrade));
-    }
-
-    private void dropOverflow(@Nonnull Player player,
-                              @Nonnull List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow) {
-        for (com.hypixel.hytale.server.core.inventory.ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            if (!tryDropItem(player, stack)) {
                 return;
             }
-        }
-    }
-
-    private boolean tryDropItem(@Nonnull Player player,
-                                @Nonnull com.hypixel.hytale.server.core.inventory.ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (var method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(stack.getClass())) continue;
-                try {
-                    method.invoke(player, stack);
-                    return true;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return false;
-    }
-
-    private int parseIndex(@Nonnull String raw) {
-        try {
-            return Integer.parseInt(raw);
-        } catch (NumberFormatException ignored) {
-            return -1;
+            if (trade.isMoneyTrade()) applyMoneyStockChange(trade, !sold, quantity);
+            applyStockChange(trade, sold, quantity);
+            if (sold) restockMatchingTrades(trade, quantity);
+            shopManager.saveShop(shop);
+            if (trade.isMoneyTrade()) economy.recordShop(playerRef.getUuid(),shop.getName(),sold,scaledTrade.getMoneyCost());
+            Messages.sendPrefixed(playerRef, formatTradeMessage(scaledTrade));
         }
     }
 
@@ -706,7 +665,7 @@ public final class ShopBrowseUI extends InteractiveCustomUIPage<ShopBrowseUI.UIE
         long current = shop.getMoneyStockCurrent();
         long delta = ShopTradeQuantityUtil.multiplyMoney(trade.getMoneyCost(), quantity);
         if (playerPaidMoney) {
-            shop.setMoneyStockCurrent(Math.min(limit, current + delta));
+            shop.setMoneyStockCurrent(current >= limit - delta ? limit : current + delta);
         } else {
             shop.setMoneyStockCurrent(Math.max(0L, current - delta));
         }

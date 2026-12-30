@@ -18,7 +18,7 @@ import java.util.Map;
 public final class CustomCommandManager {
 
     private final Path file;
-    private final Yaml yaml = new Yaml();
+    private final Yaml yaml = new Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(new org.yaml.snakeyaml.LoaderOptions()));
     private final Map<String, CustomCommandDefinition> commands = new LinkedHashMap<>();
 
     public CustomCommandManager(@Nonnull Path dataFolder) {
@@ -85,12 +85,16 @@ public final class CustomCommandManager {
                 if (name.isBlank()) continue;
 
                 String message = null;
+                List<String> actions=new ArrayList<>();
                 List<String> aliases = new ArrayList<>();
 
                 Object value = entry.getValue();
                 if (value instanceof String s) {
                     message = s;
                 } else if (value instanceof Map<?, ?> map) {
+                    if (map.get("actions") instanceof List<?> steps) {
+                        for (Object step:steps) if (step instanceof String line && !line.isBlank()) actions.add(line.trim());
+                    }
                     Object msg = map.get("message");
                     if (msg == null) msg = map.get("text");
                     if (msg == null) msg = map.get("reply");
@@ -110,9 +114,10 @@ public final class CustomCommandManager {
                     }
                 }
 
-                if (message == null || message.isBlank()) continue;
+                if (actions.size()>8 || actions.isEmpty() && (message==null || message.isBlank())) continue;
+                if (message==null) message="";
                 String permission = "hyessentialsx.custom." + name.toLowerCase();
-                commands.put(name.toLowerCase(), new CustomCommandDefinition(name, message, permission, aliases));
+                commands.put(name.toLowerCase(), new CustomCommandDefinition(name, message, permission, aliases).actions(actions));
             }
         } catch (Exception e) {
             Log.warn("Failed to load commands.yml: " + e.getMessage());

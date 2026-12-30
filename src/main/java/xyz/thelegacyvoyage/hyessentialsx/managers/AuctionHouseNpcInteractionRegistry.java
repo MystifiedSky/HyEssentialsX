@@ -16,11 +16,11 @@ import com.hypixel.hytale.server.core.permissions.PermissionsModule;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import xyz.thelegacyvoyage.hyessentialsx.ui.AuctionHouseUI;
 import xyz.thelegacyvoyage.hyessentialsx.util.ConfigManager;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
-import xyz.thelegacyvoyage.hyessentialsx.util.ServerCompatUtil;
+import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcEntityUtil;
 
 import javax.annotation.Nonnull;
 import java.util.Map;
@@ -122,11 +122,11 @@ public final class AuctionHouseNpcInteractionRegistry {
                 return false;
             }
             Player player = store.getComponent(playerEntityRef, Player.getComponentType());
-            NPCEntity npc = store.getComponent(targetRef, NPCEntity.getComponentType());
+            NPCComponent npc = store.getComponent(targetRef, NPCComponent.getComponentType());
             if (player == null || npc == null) {
                 return false;
             }
-            UUID npcId = ServerCompatUtil.getUuid(npc);
+            UUID npcId = ShopNpcEntityUtil.getNpcUuid(store, targetRef);
             if (npcId == null || manager.findNpcById(npcId.toString()) == null) {
                 return false;
             }

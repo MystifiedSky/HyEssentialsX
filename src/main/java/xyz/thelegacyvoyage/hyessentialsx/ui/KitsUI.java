@@ -251,7 +251,9 @@ public final class KitsUI extends InteractiveCustomUIPage<KitsUI.UIEventData> {
                 || CommandPermissionUtil.hasPermission(playerRef, kitBypass);
     }
 
-    private void claimKit(@Nonnull Ref<EntityStore> ref, @Nonnull Store<EntityStore> store, @Nonnull String name) {
+    private boolean claimed;
+    private synchronized void claimKit(@Nonnull Ref<EntityStore> ref, @Nonnull Store<EntityStore> store, @Nonnull String name) {
+        if (claimed || !ref.isValid() || playerRef.getReference()!=ref) return;
         if (name == null || name.isBlank()) {
             Messages.sendPrefixedKey(playerRef, "kit.not_found", Map.of());
             return;
@@ -306,10 +308,17 @@ public final class KitsUI extends InteractiveCustomUIPage<KitsUI.UIEventData> {
             return;
         }
 
+        if (!config.isKitsEnabled() || !ref.isValid() || ref.getStore()!=store || !kitManager.canDeliver(playerRef.getUuid(),kit)) {
+            Messages.sendPrefixedKey(playerRef,"kit.not_found",java.util.Map.of()); return;
+        }
         List<ItemStack> overflow = InventoryUtil.applyKit(inventory, kit.getItems());
         if (!overflow.isEmpty()) {
-            dropOverflow(playerRef, player, overflow);
+                boolean saved=kitManager.queue(playerRef.getUuid(),kit,false);
+                claimed=saved;
+                Messages.sendPrefixedKey(playerRef,saved?"kit.pending":"kit.inventory_full",java.util.Map.of());
+                return;
         }
+        claimed=true;
         kitManager.markUsed(playerRef.getUuid(), kit);
         Messages.sendPrefixedKey(playerRef, "kit.claimed", Map.of("kit", kit.getName()));
         close();
@@ -353,32 +362,9 @@ public final class KitsUI extends InteractiveCustomUIPage<KitsUI.UIEventData> {
         }
     }
 
-    private void dropOverflow(@Nonnull PlayerRef playerRef, @Nonnull Player player, @Nonnull List<ItemStack> overflow) {
-        for (ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            if (!tryDropItem(player, stack)) {
-                Messages.send(playerRef, "kit.inventory_full");
-                return;
-            }
-        }
-    }
 
-    private boolean tryDropItem(@Nonnull Player player, @Nonnull ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (Method method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(ItemStack.class)) continue;
-                try {
-                    method.invoke(player, stack);
-                    return true;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return false;
-    }
+
+
 
     private void loadKitItemsIntoContainer(@Nonnull List<KitItemModel> items, @Nonnull SimpleItemContainer container) {
         for (KitItemModel model : items) {

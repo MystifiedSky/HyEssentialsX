@@ -11,6 +11,7 @@ import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 import javax.annotation.Nonnull;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -28,6 +29,32 @@ public final class AfkManager {
     private final Map<UUID, Long> lastActivity = new ConcurrentHashMap<>();
     private final Map<UUID, Vector3d> lastPositions = new ConcurrentHashMap<>();
     private ScheduledFuture<?> task;
+
+    private final Map<UUID,Long> idleStart = new ConcurrentHashMap<>();
+    private final Set<UUID> warned = ConcurrentHashMap.newKeySet();
+    private VanishManager vanish;
+    public void vanish(VanishManager manager) { vanish=manager; }
+    private NicknameManager names;
+    public void names(NicknameManager names) { this.names=names; }
+    private StorageManager storage;
+    public void bind(StorageManager storage) { this.storage=storage; }
+
+    private void finishIdle(UUID id) {
+        warned.remove(id);
+        Long start=idleStart.remove(id);
+        if (start!=null && storage!=null) {
+            var data=storage.getPlayerData(id);
+            data.addIdle(System.currentTimeMillis()-start);
+            storage.savePlayerDataAsync(id,data);
+        }
+    }
+
+    public long activeSeconds(UUID id,long total) {
+        if (!config.excludeIdleRewards() || storage==null) return total;
+        long now=System.currentTimeMillis();
+        long idle=storage.getPlayerData(id).idleMillis()+Math.max(0,now-idleStart.getOrDefault(id,now));
+        return Math.max(0,total-idle/1000L);
+    }
 
     public AfkManager(@Nonnull ConfigManager config) {
         this.config = config;
@@ -68,6 +95,7 @@ public final class AfkManager {
         lastActivity.put(uuid, System.currentTimeMillis());
         Vector3d pos = safePosition(player);
         if (pos != null) lastPositions.put(uuid, pos);
+        finishIdle(uuid);
         afkStatus.remove(uuid);
         manualAfk.remove(uuid);
     }
@@ -76,6 +104,7 @@ public final class AfkManager {
         UUID uuid = player.getUuid();
         lastActivity.remove(uuid);
         lastPositions.remove(uuid);
+        finishIdle(uuid);
         afkStatus.remove(uuid);
         manualAfk.remove(uuid);
     }
@@ -132,6 +161,12 @@ public final class AfkManager {
             }
         }
 
+        if (isAfk(uuid) && config.afkKickSeconds()>0 &&
+            !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(player,"hyessentialsx.afk.kick.bypass")) {
+            long left=Math.max(30,config.afkKickSeconds())-(now-idleStart.getOrDefault(uuid,now))/1000;
+            if (left<=0) player.getPacketHandler().disconnect(Messages.m(Messages.tr(player,"idle.kicked",Map.of())));
+            else if (left<=30 && warned.add(uuid)) Messages.sendPrefixedKey(player,"idle.warn",Map.of("seconds",String.valueOf(left)));
+        }
         if (timeoutMs > 0 && !isAfk(uuid)) {
             long lastSeen = lastActivity.getOrDefault(uuid, now);
             if (now - lastSeen >= timeoutMs) {
@@ -142,20 +177,24 @@ public final class AfkManager {
 
     private void setAfk(@Nonnull PlayerRef player, boolean manual, boolean announce) {
         UUID uuid = player.getUuid();
+        idleStart.putIfAbsent(uuid,System.currentTimeMillis());
         afkStatus.put(uuid, true);
+        if (names!=null) names.applyDisplayName(player);
         manualAfk.put(uuid, manual);
         lastActivity.put(uuid, System.currentTimeMillis());
-        if (announce && (manual ? config.isAfkAnnounceOnManual() : config.isAfkAnnounceOnAuto())) {
+        if (announce && (vanish==null || !vanish.isEnabled(uuid)) && (manual ? config.isAfkAnnounceOnManual() : config.isAfkAnnounceOnAuto())) {
             broadcast(config.getAfkMessage().replace("{player}", player.getUsername()));
         }
     }
 
     private void clearAfk(@Nonnull PlayerRef player, boolean announce) {
         UUID uuid = player.getUuid();
+        finishIdle(uuid);
         afkStatus.remove(uuid);
         manualAfk.remove(uuid);
         lastActivity.put(uuid, System.currentTimeMillis());
-        if (announce) {
+        if (names!=null) names.applyDisplayName(player);
+        if (announce && (vanish==null || !vanish.isEnabled(uuid))) {
             broadcast(config.getAfkBackMessage().replace("{player}", player.getUsername()));
         }
     }

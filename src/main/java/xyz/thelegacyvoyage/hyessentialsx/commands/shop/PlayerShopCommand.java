@@ -19,7 +19,6 @@ import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import com.hypixel.hytale.protocol.InteractionType;
 import xyz.thelegacyvoyage.hyessentialsx.managers.AuctionHouseManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.EconomyManager;
@@ -80,6 +79,20 @@ public final class PlayerShopCommand extends AbstractPlayerCommand {
         this.setPermissionGroups();
         this.addAliases(new String[]{"shops"});
         this.addSubCommand(new ListSubCommand());
+        addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("alerts","Check linked stock","playershop.use",(ctx,p,args)->{
+            var world=com.hypixel.hytale.server.core.universe.Universe.get().getWorld(p.getWorldUuid());
+            if (world==null) return;
+            world.execute(()->{
+                int checked=0;
+                for (var name:shopManager.listPlayerShops()) {
+                    var shop=shopManager.getShop(name);
+                    if (shop==null || !p.getUuid().toString().equalsIgnoreCase(shop.getOwnerUuid())) continue;
+                    shopManager.stockAlert(shop,ShopContainerUtil.resolveContainers(world,shop,config.getPlayerShopChestLinkRadius()),true);
+                    checked++;
+                }
+                Messages.sendKey(ctx,"community.setting",java.util.Map.of("key",world.getName(),"value",""+checked));
+            });
+        }));
         this.addSubCommand(new OpenSubCommand());
         this.addSubCommand(new CreateSubCommand());
         this.addSubCommand(new DeleteSubCommand());

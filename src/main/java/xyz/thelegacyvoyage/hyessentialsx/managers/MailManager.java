@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class MailManager {
 
     public enum SendStatus {
+        BLOCKED,
         OK,
         DISABLED,
         MESSAGE_TOO_LONG,
@@ -90,6 +91,7 @@ public final class MailManager {
 
         PlayerDataModel senderData = storage.getPlayerData(senderId);
         PlayerDataModel targetData = storage.getPlayerData(targetId);
+        if (targetData.isIgnoring(senderId) || targetData.preference("mail","on").equals("off")) return new SendResult(SendStatus.BLOCKED, 0L);
 
         ensureMailDefaults(senderData);
         ensureMailDefaults(targetData);

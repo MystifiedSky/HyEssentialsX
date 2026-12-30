@@ -11,6 +11,29 @@ import java.util.Comparator;
 import java.util.List;
 
 public final class ShopManager {
+    private final java.util.Map<String,Long> alerts=new java.util.concurrent.ConcurrentHashMap<>();
+
+    public void stockAlert(ShopModel shop,java.util.List<com.hypixel.hytale.server.core.inventory.container.ItemContainer> containers,boolean manual) {
+        java.util.UUID id;
+        try { id=java.util.UUID.fromString(shop.getOwnerUuid()); }
+        catch (RuntimeException invalid) { return; }
+        var online=com.hypixel.hytale.server.core.universe.Universe.get().getPlayer(id);
+        if (online==null) return;
+        long now=System.currentTimeMillis();
+        if (!manual && (now-alerts.getOrDefault(shop.getName(),0L)<60000L ||
+                storage.getPlayerData(id).preference("stock","on").equals("off"))) return;
+        long low=shop.getTrades().stream().filter(t -> !t.getRewardItems().isEmpty() &&
+                xyz.thelegacyvoyage.hyessentialsx.util.ShopContainerUtil.computeTradeStock(containers,t.getRewardItems())<=3).count();
+        boolean full=shop.getTrades().stream().anyMatch(t -> !t.getCostItems().isEmpty() &&
+                !xyz.thelegacyvoyage.hyessentialsx.util.ShopContainerUtil.canAddItems(containers,t.getCostItems()));
+        boolean links=shop.getNpcs().isEmpty() || containers.isEmpty() || containers.size()<shop.getChests().size() ||
+                shop.getNpcs().stream().anyMatch(n -> n.getNpcId()==null || n.getNpcId().isBlank() ||
+                    n.getWorldId()!=null && !n.getWorldId().isBlank() && com.hypixel.hytale.server.core.universe.Universe.get().getWorld(n.getWorldId())==null);
+        if (!manual && !full && !links && low==0) return;
+        alerts.put(shop.getName(),now);
+        xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendPrefixedKey(online,"shop.alert_summary",java.util.Map.of(
+            "name",shop.getName(),"low",""+low,"full",""+full,"links",""+links));
+    }
 
     public static final String DEFAULT_USE_PERMISSION = "hyessentialsx.adminshop.use";
     public static final String DEFAULT_EDIT_PERMISSION = "hyessentialsx.adminshop.edit";

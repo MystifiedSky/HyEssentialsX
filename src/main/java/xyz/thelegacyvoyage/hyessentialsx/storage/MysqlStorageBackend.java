@@ -60,7 +60,7 @@ public final class MysqlStorageBackend implements StorageBackend {
             }
             available = true;
         } catch (Exception e) {
-            Log.warn("MySQL unavailable, falling back to JSON: " + e.getMessage());
+            Log.warn("MySQL initialization failed: " + e.getMessage());
             available = false;
         }
     }
@@ -82,7 +82,7 @@ public final class MysqlStorageBackend implements StorageBackend {
     @Override
     @Nullable
     public PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
-        if (!available) return new PlayerDataModel();
+        if (!available) return null;
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement("SELECT json FROM hex_players WHERE uuid = ?")) {
             ps.setString(1, uuid.toString());
@@ -90,7 +90,7 @@ public final class MysqlStorageBackend implements StorageBackend {
                 if (rs.next()) {
                     String json = rs.getString(1);
                     PlayerDataModel data = gson.fromJson(json, PlayerDataModel.class);
-                    return data != null ? data : new PlayerDataModel();
+                    return data;
                 }
             }
         } catch (Exception e) {
@@ -101,8 +101,28 @@ public final class MysqlStorageBackend implements StorageBackend {
     }
 
     @Override
+    public void commitAccounts(Map<UUID, PlayerDataModel> accounts) throws Exception {
+        if (!available) throw new IllegalStateException("Player storage unavailable");
+        try (Connection conn = open()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO hex_players (uuid, json) VALUES (?, ?) ON DUPLICATE KEY UPDATE json = VALUES(json)")) {
+                for (var entry : accounts.entrySet()) {
+                    ps.setString(1, entry.getKey().toString());
+                    ps.setString(2, gson.toJson(entry.getValue()));
+                    ps.executeUpdate();
+                }
+                conn.commit();
+            } catch (Exception failure) {
+                conn.rollback();
+                throw failure;
+            }
+        }
+    }
+
+    @Override
     public void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
-        if (!available) return;
+        if (!available) throw new IllegalStateException("MySQL is not writable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_players (uuid, json) VALUES (?, ?) ON DUPLICATE KEY UPDATE json = VALUES(json)")) {
@@ -110,7 +130,33 @@ public final class MysqlStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            Log.warn("Failed to save player data to MySQL: " + e.getMessage());
+            throw new IllegalStateException("Failed to save player data to MySQL", e);
+        }
+    }
+
+    @Override
+    public void forEachPlayerData(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+        if (!available) throw new IllegalStateException("Player storage unavailable");
+        try (Connection conn = open();
+             PreparedStatement ps = conn.prepareStatement("SELECT uuid, json FROM hex_players")) {
+            ps.setFetchSize(256);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UUID id;
+                    PlayerDataModel data;
+                    try {
+                        id = UUID.fromString(rs.getString(1));
+                        data = gson.fromJson(rs.getString(2), PlayerDataModel.class);
+                        if (data == null) continue;
+                    } catch (RuntimeException invalid) {
+                        Log.warn("Skipping invalid player record during report scan: " + invalid.getMessage());
+                        continue;
+                    }
+                    consumer.accept(id, data);
+                }
+            }
+        } catch (Exception failure) {
+            throw new IllegalStateException("Player report scan failed", failure);
         }
     }
 
@@ -146,11 +192,13 @@ public final class MysqlStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     WarpModel model = gson.fromJson(json, WarpModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load warps from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
@@ -172,11 +220,13 @@ public final class MysqlStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     KitModel model = gson.fromJson(json, KitModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load kits from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
@@ -198,11 +248,13 @@ public final class MysqlStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     ShopModel model = gson.fromJson(json, ShopModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load shops from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
@@ -224,11 +276,13 @@ public final class MysqlStorageBackend implements StorageBackend {
                     String ip = rs.getString(1);
                     String json = rs.getString(2);
                     IpBanModel model = gson.fromJson(json, IpBanModel.class);
-                    if (ip != null && model != null) out.put(ip, model);
+                    if (ip == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(ip, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load ip bans from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
@@ -257,7 +311,7 @@ public final class MysqlStorageBackend implements StorageBackend {
     private <T> void replaceMap(@Nonnull MapTable table,
                                 @Nonnull Map<String, T> values,
                                 @Nonnull String label) {
-        if (!available) return;
+        if (!available) throw new IllegalStateException("MySQL is not writable");
         try (Connection conn = open()) {
             conn.setAutoCommit(false);
             try {
@@ -283,7 +337,7 @@ public final class MysqlStorageBackend implements StorageBackend {
                 throw e;
             }
         } catch (Exception e) {
-            Log.warn("Failed to save " + label + " to MySQL: " + e.getMessage());
+            throw new IllegalStateException("Failed to save " + label + " to MySQL", e);
         }
     }
 
@@ -297,18 +351,20 @@ public final class MysqlStorageBackend implements StorageBackend {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     AuctionHouseDataModel data = gson.fromJson(rs.getString(1), AuctionHouseDataModel.class);
-                    return data != null ? data : new AuctionHouseDataModel();
+                    if (data == null) throw new IllegalStateException("Null shared record");
+                    return data;
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load auction house data from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return new AuctionHouseDataModel();
     }
 
     @Override
     public void saveAuctionHouseData(@Nonnull AuctionHouseDataModel data) {
-        if (!available) return;
+        if (!available) throw new IllegalStateException("Auction storage is unavailable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_auctionhouse (id, json) VALUES (?, ?) ON DUPLICATE KEY UPDATE json = VALUES(json)")) {
@@ -316,7 +372,7 @@ public final class MysqlStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            Log.warn("Failed to save auction house data to MySQL: " + e.getMessage());
+            throw new IllegalStateException("Auction checkpoint failed in MysqlStorageBackend", e);
         }
     }
 
@@ -330,18 +386,20 @@ public final class MysqlStorageBackend implements StorageBackend {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     StaffActivityLogDataModel data = gson.fromJson(rs.getString(1), StaffActivityLogDataModel.class);
-                    return data != null ? data : new StaffActivityLogDataModel();
+                    if (data == null) throw new IllegalStateException("Null shared record");
+                    return data;
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load staff activity from MySQL: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return new StaffActivityLogDataModel();
     }
 
     @Override
     public void saveStaffActivityLog(@Nonnull StaffActivityLogDataModel data) {
-        if (!available) return;
+        if (!available) throw new IllegalStateException("MySQL is not writable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_staff_activity (id, json) VALUES (?, ?) ON DUPLICATE KEY UPDATE json = VALUES(json)")) {
@@ -349,7 +407,7 @@ public final class MysqlStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            Log.warn("Failed to save staff activity to MySQL: " + e.getMessage());
+            throw new IllegalStateException("Failed to save staff activity to MySQL", e);
         }
     }
 

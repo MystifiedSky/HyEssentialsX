@@ -4,6 +4,9 @@ import javax.annotation.Nullable;
 
 public final class KitItemModel {
 
+    private String section;
+    public String getSection() { return section==null?"":section; }
+    public void setSection(String section) { this.section=section; }
     private short slot;
     private String itemId;
     private int quantity;

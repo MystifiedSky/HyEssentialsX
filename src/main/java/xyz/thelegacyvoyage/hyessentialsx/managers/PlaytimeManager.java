@@ -18,7 +18,14 @@ public final class PlaytimeManager {
     private final Map<UUID, Long> joinTimes = new ConcurrentHashMap<>();
     private final ScheduledExecutorService checkpointExecutor;
 
+    private final java.util.function.LongSupplier clock;
+
     public PlaytimeManager(@Nonnull StorageManager storage) {
+        this(storage, System::currentTimeMillis);
+    }
+
+    PlaytimeManager(StorageManager storage, java.util.function.LongSupplier clock) {
+        this.clock = clock;
         this.storage = storage;
         this.checkpointExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "HyEssentialsX-Playtime");
@@ -33,67 +40,55 @@ public final class PlaytimeManager {
         );
     }
 
-    public void onJoin(@Nonnull UUID uuid) {
-        long now = System.currentTimeMillis();
-        joinTimes.put(uuid, now);
+    public synchronized void onJoin(@Nonnull UUID uuid) {
+        long now = clock.getAsLong();
+        if (joinTimes.putIfAbsent(uuid, now) != null) return;
         PlayerDataModel data = storage.getPlayerData(uuid);
         data.setLastJoinAt(now);
         storage.savePlayerDataAsync(uuid, data);
     }
 
-    public void onQuit(@Nonnull UUID uuid) {
-        long now = System.currentTimeMillis();
-        Long removed = joinTimes.remove(uuid);
-        long joinAt = removed != null ? removed : 0L;
-        if (joinAt <= 0L) {
-            PlayerDataModel data = storage.getPlayerData(uuid);
-            joinAt = data.getLastJoinAt();
-        }
-        if (joinAt > 0L) {
-            long sessionSeconds = Math.max(0L, (now - joinAt) / 1000L);
-            PlayerDataModel data = storage.getPlayerData(uuid);
-            data.setPlaytimeSeconds(data.getPlaytimeSeconds() + sessionSeconds);
-            data.setLastJoinAt(0L);
-            storage.savePlayerDataAsync(uuid, data);
-        }
-    }
-
-    public long getPlaytimeSeconds(@Nonnull UUID uuid) {
+    public synchronized void onQuit(@Nonnull UUID uuid) {
+        Long joined = joinTimes.remove(uuid);
+        if (joined == null) return;
         PlayerDataModel data = storage.getPlayerData(uuid);
-        long total = data.getPlaytimeSeconds();
-        Long joinAt = joinTimes.get(uuid);
-        if (joinAt != null && joinAt > 0L) {
-            total += Math.max(0L, (System.currentTimeMillis() - joinAt) / 1000L);
-        }
-        return total;
-    }
-
-    public void setPlaytimeSeconds(@Nonnull UUID uuid, long seconds) {
-        long clamped = Math.max(0L, seconds);
-        PlayerDataModel data = storage.getPlayerData(uuid);
-        Long joinAt = joinTimes.get(uuid);
-        if (joinAt != null && joinAt > 0L) {
-            long sessionSeconds = Math.max(0L, (System.currentTimeMillis() - joinAt) / 1000L);
-            long base = Math.max(0L, clamped - sessionSeconds);
-            data.setPlaytimeSeconds(base);
-        } else {
-            data.setPlaytimeSeconds(clamped);
-        }
+        data.setPlaytimeSeconds(adjust(data.getPlaytimeSeconds(), elapsed(joined)));
+        data.setLastJoinAt(0L);
         storage.savePlayerDataAsync(uuid, data);
     }
 
-    public void addPlaytimeSeconds(@Nonnull UUID uuid, long seconds) {
-        if (seconds == 0L) return;
+    private long elapsed(long start) {
+        return Math.max(0L, (clock.getAsLong() - start) / 1000L);
+    }
+
+    private static long adjust(long base, long change) {
+        base = Math.max(0L, base);
+        if (change > Long.MAX_VALUE - base) return Long.MAX_VALUE;
+        return Math.max(0L, base + change);
+    }
+
+    private AfkManager afk;
+    public void bind(AfkManager afk) { this.afk = afk; }
+    public long rewardSeconds(UUID id) {
+        long total=getPlaytimeSeconds(id);
+        return afk==null?total:afk.activeSeconds(id,total);
+    }
+
+    public synchronized long getPlaytimeSeconds(@Nonnull UUID uuid) {
+        Long start = joinTimes.get(uuid);
+        return adjust(storage.getPlayerData(uuid).getPlaytimeSeconds(), start == null ? 0 : elapsed(start));
+    }
+
+    public synchronized void setPlaytimeSeconds(@Nonnull UUID uuid, long seconds) {
         PlayerDataModel data = storage.getPlayerData(uuid);
-        long base = Math.max(0L, data.getPlaytimeSeconds());
-        long updated;
-        try {
-            updated = Math.addExact(base, seconds);
-        } catch (ArithmeticException overflow) {
-            updated = (seconds < 0L) ? 0L : Long.MAX_VALUE;
-        }
-        data.setPlaytimeSeconds(Math.max(0L, updated));
+        long now = clock.getAsLong();
+        if (joinTimes.replace(uuid, now) != null) data.setLastJoinAt(now);
+        data.setPlaytimeSeconds(Math.max(0L, seconds));
         storage.savePlayerDataAsync(uuid, data);
+    }
+
+    public synchronized void addPlaytimeSeconds(@Nonnull UUID uuid, long seconds) {
+        if (seconds != 0) setPlaytimeSeconds(uuid, adjust(getPlaytimeSeconds(uuid), seconds));
     }
 
     public void shutdown() {
@@ -108,32 +103,19 @@ public final class PlaytimeManager {
         }
     }
 
-    private void checkpointActiveSessions() {
-        long now = System.currentTimeMillis();
-        for (Map.Entry<UUID, Long> entry : joinTimes.entrySet()) {
+    synchronized void checkpointActiveSessions() {
+        for (var entry : joinTimes.entrySet()) {
             UUID uuid = entry.getKey();
-            Long joinedAt = entry.getValue();
-            if (uuid == null || joinedAt == null || joinedAt <= 0L) {
-                continue;
-            }
-            long sessionSeconds = Math.max(0L, (now - joinedAt) / 1000L);
-            if (sessionSeconds <= 0L) {
-                continue;
-            }
-            if (joinTimes.replace(uuid, joinedAt, now)) {
-                PlayerDataModel data = storage.getPlayerData(uuid);
-                long base = Math.max(0L, data.getPlaytimeSeconds());
-                long updated;
-                try {
-                    updated = Math.addExact(base, sessionSeconds);
-                } catch (ArithmeticException overflow) {
-                    updated = Long.MAX_VALUE;
-                }
-                data.setPlaytimeSeconds(updated);
-                data.setLastJoinAt(now);
-                storage.savePlayerDataAsync(uuid, data);
-            }
+            long joined = entry.getValue();
+            long seconds = elapsed(joined);
+            if (seconds == 0) continue;
+            // Preserve the fractional second for the next checkpoint.
+            long checkpoint = joined + seconds * 1000L;
+            joinTimes.put(uuid, checkpoint);
+            PlayerDataModel data = storage.getPlayerData(uuid);
+            data.setPlaytimeSeconds(adjust(data.getPlaytimeSeconds(), seconds));
+            data.setLastJoinAt(checkpoint);
+            storage.savePlayerDataAsync(uuid, data);
         }
     }
 }
-

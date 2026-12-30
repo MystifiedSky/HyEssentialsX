@@ -6,6 +6,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class PlaytimeRewardModel {
+    private int repeatSeconds;
+    public int getRepeatSeconds() { return repeatSeconds; }
+    public PlaytimeRewardModel repeat(int seconds) {
+        repeatSeconds = isAutoClaim() && getRank().isBlank() ? Math.max(0, seconds) : 0;
+        return this;
+    }
 
     private String id;
     private long requiredSeconds;

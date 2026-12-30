@@ -94,7 +94,7 @@ public final class BottomCommand extends AbstractPlayerCommand {
         var rot = transform.getRotation();
         float yaw = rot != null ? rot.y() : 0f;
         float pitch = rot != null ? rot.x() : 0f;
-        backManager.recordLocation(target.getUuid(), world.getName(), pos.x(), pos.y(), pos.z(), yaw, pitch);
+        backManager.recordLocation("teleport",target.getUuid(), world.getName(), pos.x(), pos.y(), pos.z(), yaw, pitch);
         if (!cooldowns.apply(actor, CooldownKeys.BOTTOM)) {
             return;
         }

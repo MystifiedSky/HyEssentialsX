@@ -74,6 +74,7 @@ public final class ConfigManager {
     private boolean useWorldDefaultSpawnIfUnset = true;
     private String languageCode = "en-us";
     private boolean hologramsEnabled = true;
+    private Boolean activeHolograms;
     private boolean hologramPlaceholdersEnabled = true;
     private int hologramPlaceholderUpdateIntervalMs = 1000;
     private int hologramMaxLines = 50;
@@ -171,7 +172,78 @@ public final class ConfigManager {
     private boolean spawnProtectionAllowInteract = true;
     private List<String> spawnProtectionWorlds = new ArrayList<>(DEFAULT_SPAWN_PROTECTION_WORLDS);
     private boolean worldBorderEnabled = false;
+    private volatile long maintenanceUntil;
+    public void maintenance(int minutes) { maintenanceUntil=System.currentTimeMillis()+60000L*minutes; }
+    public boolean maintenanceActive() { return System.currentTimeMillis()<maintenanceUntil; }
+    private JsonArray greetings=new JsonArray();
+    public JsonArray greetings() { return greetings.deepCopy(); }
+    public JsonObject kitPolicy(String name) {
+        var policies=root.get("kitPolicies");
+        if (policies==null || !policies.isJsonObject()) return new JsonObject();
+        var value=policies.getAsJsonObject().get(name.toLowerCase(java.util.Locale.ROOT));
+        return value!=null && value.isJsonObject()?value.getAsJsonObject().deepCopy():new JsonObject();
+    }
+
+    public String rankBenefit(String rank) {
+        var values=root.get("rankBenefits");
+        if (values==null || !values.isJsonObject()) return "";
+        var benefit=values.getAsJsonObject().get(rank);
+        return benefit!=null && benefit.isJsonPrimitive()?benefit.getAsString():"";
+    }
+    private int migrationIpDays;
+    public int migrationIpDays() { return migrationIpDays; }
+    private JsonObject commandNames=new JsonObject();
+    public String registrationName(String command) {
+        var value=commandNames.get(command);
+        if (value==null || !value.isJsonPrimitive()) return command;
+        String name=value.getAsString().trim().toLowerCase(java.util.Locale.ROOT);
+        return name.matches("[a-z0-9_-]{1,48}")?name:command;
+    }
+    private JsonObject perks=defaultPerks();
+    private JsonObject defaultPerks() {
+        JsonObject values=new JsonObject();
+        for (String key:List.of("heal","repair","speed","flight","color")) values.addProperty(key,-1);
+        return values;
+    }
+    public long perkPrice(String key) {
+        if (!perks.has(key) || !perks.get(key).isJsonPrimitive()) return -1;
+        try {
+            if (perks.get(key).getAsDouble()<0) return -1;
+            return moneyVal(perks,key,-1);
+        } catch (RuntimeException ex) { return -1; }
+    }
     private int worldBorderRadius = 10000;
+    private boolean roundBorder;
+    private int protectionFloor=Integer.MIN_VALUE, protectionCeiling=Integer.MAX_VALUE;
+    private boolean blockPvp;
+    private JsonArray rtpRanges = new JsonArray();
+    private final java.util.Map<String,Long> buildLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    public boolean roundBorder() { return roundBorder; }
+    public boolean protectionHeight(double y) { return y>=protectionFloor && y<=protectionCeiling; }
+    public boolean blockPvp() { return blockPvp; }
+    public boolean buildLocked(String world) { return buildLocks.getOrDefault(world,0L)>System.currentTimeMillis(); }
+    public void lockBuild(String world,int minutes) {
+        if (minutes<=0) buildLocks.remove(world);
+        else buildLocks.put(world,System.currentTimeMillis()+minutes*60000L);
+    }
+    public void setBorderShape(boolean round,int x,int z,int radius) {
+        roundBorder=round; worldBorderCenterX=x; worldBorderCenterZ=z;
+        worldBorderRadius=Math.max(1,radius); save();
+    }
+    public int[] rtpRange(String world, java.util.function.Predicate<String> allowed) {
+        int min=Math.max(0,rtpMinDistance),max=Math.max(10,rtpMaxDistance);
+        for (var raw:rtpRanges) {
+            if (!raw.isJsonObject()) continue;
+            var rule=raw.getAsJsonObject();
+            String w=rule.has("world") && rule.get("world").isJsonPrimitive()?rule.get("world").getAsString():"*";
+            if (!w.equals("*") && !w.equalsIgnoreCase(world)) continue;
+            if (rule.has("permission") && (!rule.get("permission").isJsonPrimitive() || !allowed.test(rule.get("permission").getAsString()))) continue;
+            min=Math.max(0,intVal(rule,"minRadius",min));
+            max=Math.max(1,intVal(rule,"radius",max));
+            break;
+        }
+        return new int[]{Math.min(min,max),max};
+    }
     private int worldBorderCenterX = 0;
     private int worldBorderCenterZ = 0;
     private int worldBorderTeleportPadding = 2;
@@ -326,6 +398,12 @@ public final class ConfigManager {
     private Map<String, Integer> chatGroupPriorities = defaultGroupPriorities();
 
     private int afkTimeoutSeconds = 300;
+    private boolean excludeIdleSleep = true;
+    private boolean excludeIdleRewards;
+    private int afkKickSeconds;
+    public boolean excludeIdleSleep() { return excludeIdleSleep; }
+    public boolean excludeIdleRewards() { return excludeIdleRewards; }
+    public int afkKickSeconds() { return afkKickSeconds; }
     private boolean afkAnnounceOnAuto = true;
     private boolean afkAnnounceOnManual = true;
     private boolean afkAnnounceOnReturn = true;
@@ -444,6 +522,12 @@ public final class ConfigManager {
     private JsonObject buildDefaultConfig() {
         JsonObject root = new JsonObject();
         root.addProperty("version", "1.0.0");
+        root.add("perks",defaultPerks());
+        root.add("kitPolicies",new JsonObject());
+        root.add("rankBenefits",new JsonObject());
+        root.addProperty("migrationIpDays",0);
+        root.add("commandNames",new JsonObject());
+        root.add("greetings",new JsonArray());
         root.addProperty("debugMode", false);
         root.addProperty("UsePermissionsSystem", true);
         root.addProperty("HideNoPermissionCommands", true);
@@ -475,6 +559,9 @@ public final class ConfigManager {
 
         JsonObject spawnProtection = new JsonObject();
         spawnProtection.addProperty("enabled", true);
+        spawnProtection.addProperty("minY",protectionFloor);
+        spawnProtection.addProperty("maxY",protectionCeiling);
+        spawnProtection.addProperty("blockPvp",blockPvp);
         spawnProtection.addProperty("radius", 64);
         spawnProtection.addProperty("allowBreak", false);
         spawnProtection.addProperty("allowPlace", false);
@@ -485,6 +572,7 @@ public final class ConfigManager {
         JsonObject worldBorder = new JsonObject();
         worldBorder.addProperty("enabled", false);
         worldBorder.addProperty("radius", 10000);
+        worldBorder.addProperty("round",roundBorder);
         worldBorder.addProperty("centerX", 0);
         worldBorder.addProperty("centerZ", 0);
         worldBorder.addProperty("teleportPadding", 2);
@@ -678,6 +766,9 @@ public final class ConfigManager {
         afk.addProperty("enabled", true);
         afk.addProperty("cooldownSeconds", DEFAULT_COMMAND_COOLDOWN_SECONDS);
         afk.addProperty("timeoutSeconds", afkTimeoutSeconds);
+        afk.addProperty("excludeFromSleep",excludeIdleSleep);
+        afk.addProperty("excludeFromRewards",excludeIdleRewards);
+        afk.addProperty("kickAfterSeconds",afkKickSeconds);
         afk.addProperty("announceOnAuto", afkAnnounceOnAuto);
         afk.addProperty("announceOnManual", afkAnnounceOnManual);
         afk.addProperty("announceOnReturn", afkAnnounceOnReturn);
@@ -724,6 +815,7 @@ public final class ConfigManager {
         JsonObject rtp = new JsonObject();
         rtp.addProperty("enabled", true);
         rtp.addProperty("radius", rtpMaxDistance);
+        rtp.add("ranges",rtpRanges.deepCopy());
         rtp.addProperty("minRadius", rtpMinDistance);
         rtp.addProperty("cooldownSeconds", 600);
         rtp.addProperty("warmupSeconds", rtpWarmupSeconds);
@@ -862,7 +954,9 @@ public final class ConfigManager {
 
     public void load() {
         try {
-            root = readCombinedRoot();
+            JsonObject candidate = readCombinedRoot();
+            validateFeatureSettings(candidate);
+            root = candidate;
             if (root == null) {
                 throw new IllegalStateException("config.json parsed to null");
             }
@@ -955,6 +1049,10 @@ public final class ConfigManager {
                     bool(root, "hideNoPermissionCommands", hideNoPermissionCommands));
             commandTreeRefreshEnabled = bool(root, "CommandTreeRefreshEnabled",
                     bool(root, "commandTreeRefreshEnabled", commandTreeRefreshEnabled));
+            greetings=root.has("greetings") && root.get("greetings").isJsonArray()?root.getAsJsonArray("greetings").deepCopy():new JsonArray();
+            migrationIpDays=Math.clamp(exactInteger(root,"migrationIpDays",0),0,365);
+            commandNames=root.has("commandNames") && root.get("commandNames").isJsonObject()?root.getAsJsonObject("commandNames").deepCopy():new JsonObject();
+            perks=root.has("perks") && root.get("perks").isJsonObject()?root.getAsJsonObject("perks").deepCopy():defaultPerks();
             JsonObject general = obj(root, "general");
             useWorldDefaultSpawnIfUnset = bool(general, "spawnFallbackToWorldDefault", true);
             languageCode = str(general, "language", languageCode).toLowerCase();
@@ -1007,6 +1105,7 @@ public final class ConfigManager {
 
             JsonObject rtp = obj(root, "rtp");
             rtpMaxDistance = intVal(rtp, "radius", 5000);
+            rtpRanges=rtp.has("ranges") && rtp.get("ranges").isJsonArray()?rtp.getAsJsonArray("ranges").deepCopy():new JsonArray();
             rtpMinDistance = intVal(rtp, "minRadius", rtpMinDistance);
             rtpWarmupSeconds = intVal(rtp, "warmupSeconds", rtpWarmupSeconds);
             rtpWorldOverrides = readStringMap(rtp, "worldOverrides", rtpWorldOverrides);
@@ -1172,6 +1271,9 @@ public final class ConfigManager {
 
             JsonObject spawnProtection = obj(root, "spawnProtection");
             spawnProtectionEnabled = bool(spawnProtection, "enabled", spawnProtectionEnabled);
+            protectionFloor=intVal(spawnProtection,"minY",Integer.MIN_VALUE);
+            protectionCeiling=intVal(spawnProtection,"maxY",Integer.MAX_VALUE);
+            blockPvp=bool(spawnProtection,"blockPvp",false);
             spawnProtectionRadius = intVal(spawnProtection, "radius", spawnProtectionRadius);
             spawnProtectionAllowBreak = bool(spawnProtection, "allowBreak", spawnProtectionAllowBreak);
             spawnProtectionAllowPlace = bool(spawnProtection, "allowPlace", spawnProtectionAllowPlace);
@@ -1188,6 +1290,7 @@ public final class ConfigManager {
             JsonObject worldBorder = obj(root, "worldBorder");
             worldBorderEnabled = bool(worldBorder, "enabled", worldBorderEnabled);
             worldBorderRadius = Math.max(1, intVal(worldBorder, "radius", worldBorderRadius));
+            roundBorder=bool(worldBorder,"round",false);
             worldBorderCenterX = intVal(worldBorder, "centerX", worldBorderCenterX);
             worldBorderCenterZ = intVal(worldBorder, "centerZ", worldBorderCenterZ);
             worldBorderTeleportPadding = Math.max(0, intVal(worldBorder, "teleportPadding", worldBorderTeleportPadding));
@@ -1331,6 +1434,9 @@ public final class ConfigManager {
             JsonObject afk = obj(root, "afk");
             afkEnabled = bool(afk, "enabled", afkEnabled);
             afkTimeoutSeconds = intVal(afk, "timeoutSeconds", afkTimeoutSeconds);
+            excludeIdleSleep=bool(afk,"excludeFromSleep",true);
+            excludeIdleRewards=bool(afk,"excludeFromRewards",false);
+            afkKickSeconds=Math.max(0,intVal(afk,"kickAfterSeconds",0));
             afkAnnounceOnAuto = bool(afk, "announceOnAuto", afkAnnounceOnAuto);
             afkAnnounceOnManual = bool(afk, "announceOnManual", afkAnnounceOnManual);
             afkAnnounceOnReturn = bool(afk, "announceOnReturn", afkAnnounceOnReturn);
@@ -1477,15 +1583,109 @@ public final class ConfigManager {
                     backupConfigFilesBeforeMigration();
                     migrationBackupCreated = true;
                 }
-                save();
+                applyFieldsToRoot();
+                writeSplitConfigs();
                 needsSplitMigration = false;
                 Log.info("Migrated config.json into split config files.");
             }
         } catch (Exception e) {
-            backupBadConfig();
-            Log.warn("Failed to load config.json, using defaults: " + e.getMessage());
-            root = buildDefaultConfig();
-            save();
+            Log.error("Failed to load or migrate config files; existing files have been preserved: " + e.getMessage());
+            throw new IllegalStateException("Configuration load failed", e);
+        }
+    }
+
+    public List<String> previewReload() throws Exception {
+        for (Path path:List.of(configPath,economyPath,rewardsPath,chatPath,scoreboardPath)) {
+            if (!Files.isRegularFile(path)) throw new java.io.IOException("Missing "+path.getFileName());
+            readJsonRoot(path);
+        }
+        Path commands=configPath.resolveSibling("commands.yml");
+        if (Files.isRegularFile(commands)) {
+            var options=new org.yaml.snakeyaml.LoaderOptions();
+            options.setAllowDuplicateKeys(false);
+            var parsed=new org.yaml.snakeyaml.Yaml(new org.yaml.snakeyaml.constructor.SafeConstructor(options)).load(Files.readString(commands));
+            if (!(parsed instanceof java.util.Map<?,?> map) || map.containsKey("commands") && !(map.get("commands") instanceof java.util.Map))
+                throw new IllegalArgumentException("Invalid commands.yml");
+        }
+        Path languages=configPath.resolveSibling("lang");
+        if (Files.isDirectory(languages)) {
+            try (var paths=Files.list(languages)) {
+                for (var path:paths.filter(path->path.toString().endsWith(".json")).toList()) readJsonRoot(path);
+            }
+        }
+        JsonObject candidate=readCombinedRoot();
+        validateFeatureSettings(candidate);
+        List<String> keys=new ArrayList<>();
+        compareKeys("",root,candidate,keys);
+        return keys;
+    }
+
+    private static int exactInteger(JsonObject object, String key, int fallback) {
+        if (!object.has(key)) return fallback;
+        try {
+            return object.getAsJsonPrimitive(key).getAsBigDecimal().intValueExact();
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("Expected an integer for " + key, invalid);
+        }
+    }
+
+    private static void validateFeatureSettings(JsonObject candidate) {
+        exactInteger(candidate, "migrationIpDays", 0);
+        if (candidate.has("spawnProtection")) {
+            var protection = candidate.getAsJsonObject("spawnProtection");
+            if (exactInteger(protection,"minY",Integer.MIN_VALUE) > exactInteger(protection,"maxY",Integer.MAX_VALUE))
+                throw new IllegalArgumentException("spawnProtection.minY exceeds maxY");
+        }
+        if (candidate.has("rtp")) {
+            var rtp = candidate.getAsJsonObject("rtp");
+            if (rtp.has("ranges")) {
+                for (var value : rtp.getAsJsonArray("ranges")) {
+                    var range = value.getAsJsonObject();
+                    int min = exactInteger(range,"minRadius",0);
+                    int max = exactInteger(range,"radius",exactInteger(rtp,"radius",5000));
+                    if (min < 0 || max < 1 || min > max)
+                        throw new IllegalArgumentException("Invalid RTP range");
+                }
+            }
+        }
+        if (candidate.has("greetings")) {
+            for (var entry : candidate.getAsJsonArray("greetings")) {
+                var greeting = entry.getAsJsonObject();
+                for (String key : List.of("event","message")) {
+                    if (!greeting.has(key) || !greeting.getAsJsonPrimitive(key).isString()
+                            || greeting.get(key).getAsString().isBlank())
+                        throw new IllegalArgumentException("Missing greeting " + key);
+                }
+            }
+        }
+        if (candidate.has("perks")) {
+            for (var entry : candidate.getAsJsonObject("perks").entrySet()) {
+                try {
+                    new BigDecimal(entry.getValue().getAsJsonPrimitive().getAsString().trim().replace(",", ""));
+                } catch (RuntimeException invalid) {
+                    throw new IllegalArgumentException("Invalid price for " + entry.getKey(), invalid);
+                }
+            }
+        }
+    }
+
+    private static void compareKeys(String prefix, JsonObject before,JsonObject after,List<String> keys) {
+        var names=new java.util.TreeSet<>(before.keySet());
+        names.addAll(after.keySet());
+        for (var name:names) {
+            var a=before.get(name);
+            var b=after.get(name);
+            if (java.util.Objects.equals(a,b)) continue;
+            if (a==null || b==null) { keys.add((a==null?"+":"-")+prefix+name); continue; }
+            if (a.isJsonObject() && b.isJsonObject()) compareKeys(prefix+name+".",a.getAsJsonObject(),b.getAsJsonObject(),keys);
+            else {
+                if (a.isJsonObject()!=b.isJsonObject() || a.isJsonArray()!=b.isJsonArray() ||
+                        (a.isJsonPrimitive() && (!b.isJsonPrimitive() ||
+                        a.getAsJsonPrimitive().isBoolean()!=b.getAsJsonPrimitive().isBoolean() ||
+                        a.getAsJsonPrimitive().isNumber()!=b.getAsJsonPrimitive().isNumber())))
+                    throw new IllegalArgumentException("Invalid type at "+prefix+name);
+                keys.add(prefix+name);
+            }
         }
     }
 
@@ -1826,8 +2026,17 @@ public final class ConfigManager {
         return commandTreeRefreshEnabled;
     }
 
+    // Hytale registers the hologram ECS system once per plugin lifecycle.
+    public void pinHologramStartupState() {
+        if (activeHolograms == null) activeHolograms = hologramsEnabled;
+    }
+
     public boolean isHologramsEnabled() {
-        return hologramsEnabled;
+        return activeHolograms != null ? activeHolograms : hologramsEnabled;
+    }
+
+    public boolean isHologramRestartPending() {
+        return activeHolograms != null && activeHolograms != hologramsEnabled;
     }
 
     public boolean isHologramPlaceholdersEnabled() {
@@ -3323,6 +3532,10 @@ public final class ConfigManager {
 
     private void applyFieldsToRoot() {
         if (root == null) root = buildDefaultConfig();
+        root.add("perks",perks.deepCopy());
+        root.addProperty("migrationIpDays",migrationIpDays);
+        root.add("commandNames",commandNames.deepCopy());
+        root.add("greetings",greetings.deepCopy());
 
         root.addProperty("version", PluginInfoUtil.getVersion());
         root.addProperty("debugMode", debugMode);
@@ -3385,6 +3598,7 @@ public final class ConfigManager {
 
         JsonObject rtp = obj(root, "rtp");
         rtp.addProperty("radius", rtpMaxDistance);
+        rtp.add("ranges",rtpRanges.deepCopy());
         rtp.addProperty("minRadius", rtpMinDistance);
         rtp.addProperty("enabled", rtpEnabled);
         rtp.addProperty("cooldownSeconds", getCooldownSeconds(CooldownKeys.RTP));
@@ -3461,6 +3675,9 @@ public final class ConfigManager {
 
         JsonObject spawnProtection = obj(root, "spawnProtection");
         spawnProtection.addProperty("enabled", spawnProtectionEnabled);
+        spawnProtection.addProperty("minY",protectionFloor);
+        spawnProtection.addProperty("maxY",protectionCeiling);
+        spawnProtection.addProperty("blockPvp",blockPvp);
         spawnProtection.addProperty("radius", spawnProtectionRadius);
         spawnProtection.addProperty("allowBreak", spawnProtectionAllowBreak);
         spawnProtection.addProperty("allowPlace", spawnProtectionAllowPlace);
@@ -3471,6 +3688,7 @@ public final class ConfigManager {
         JsonObject worldBorder = obj(root, "worldBorder");
         worldBorder.addProperty("enabled", worldBorderEnabled);
         worldBorder.addProperty("radius", Math.max(1, worldBorderRadius));
+        worldBorder.addProperty("round",roundBorder);
         worldBorder.addProperty("centerX", worldBorderCenterX);
         worldBorder.addProperty("centerZ", worldBorderCenterZ);
         worldBorder.addProperty("teleportPadding", Math.max(0, worldBorderTeleportPadding));
@@ -3581,6 +3799,9 @@ public final class ConfigManager {
         afk.addProperty("enabled", afkEnabled);
         afk.addProperty("cooldownSeconds", getCooldownSeconds(CooldownKeys.AFK));
         afk.addProperty("timeoutSeconds", afkTimeoutSeconds);
+        afk.addProperty("excludeFromSleep",excludeIdleSleep);
+        afk.addProperty("excludeFromRewards",excludeIdleRewards);
+        afk.addProperty("kickAfterSeconds",afkKickSeconds);
         afk.addProperty("announceOnAuto", afkAnnounceOnAuto);
         afk.addProperty("announceOnManual", afkAnnounceOnManual);
         afk.addProperty("announceOnReturn", afkAnnounceOnReturn);
@@ -3719,8 +3940,14 @@ public final class ConfigManager {
         JsonObject defRewards = buildDefaultRewardsRoot();
         if (hasRewards && rewards.has("playtime")) {
             merged.add("playtime", rewards.get("playtime"));
+        } else if (main.has("playtime")) {
+            merged.add("playtime", main.get("playtime").deepCopy());
         } else if (defRewards.has("playtime")) {
             merged.add("playtime", defRewards.get("playtime"));
+        }
+        if (main.has("playtime") && main.get("playtime").isJsonObject()
+                && merged.has("playtime") && merged.get("playtime").isJsonObject()) {
+            mergeDefaults(merged.getAsJsonObject("playtime"), main.getAsJsonObject("playtime"));
         }
         JsonObject defaultRankup = defRewards.has("rankup") && defRewards.get("rankup").isJsonObject()
                 ? defRewards.getAsJsonObject("rankup")
@@ -3731,7 +3958,12 @@ public final class ConfigManager {
         JsonObject legacyRankup = hasRankup && rankup.has("rankup") && rankup.get("rankup").isJsonObject()
                 ? rankup.getAsJsonObject("rankup")
                 : null;
-        JsonObject mergedRankup = mergeRankupSection(rewardsRankup, legacyRankup, defaultRankup);
+        JsonObject mainRankup = getObjectOrNull(main, "rankup");
+        JsonObject rankupSources = rewardsRankup != null ? rewardsRankup.deepCopy() : new JsonObject();
+        if (legacyRankup != null) mergeDefaults(rankupSources, legacyRankup);
+        if (mainRankup != null) mergeDefaults(rankupSources, mainRankup);
+        JsonObject mergedRankup = rankupSources;
+        mergeDefaults(mergedRankup, defaultRankup);
         if (!mergedRankup.entrySet().isEmpty()) {
             merged.add("rankup", mergedRankup);
         }
@@ -3829,8 +4061,7 @@ public final class ConfigManager {
         try {
             return readJsonRoot(path);
         } catch (Exception e) {
-            backupJsonFile(path);
-            return def;
+            throw new IllegalStateException("Cannot read " + path.getFileName(), e);
         }
     }
 
@@ -3871,11 +4102,12 @@ public final class ConfigManager {
             scoreboard.add("scoreboard", full.get("scoreboard"));
         }
 
-        writeJson(configPath, main);
         writeJson(economyPath, economy);
         writeJson(rewardsPath, rewards);
         writeJson(chatPath, chat);
         writeJson(scoreboardPath, scoreboard);
+        // Commit the stripped source last so interrupted migration can retry safely.
+        writeJson(configPath, main);
         try {
             if (Files.exists(rankupPath)) {
                 Path backupPath = rankupPath.resolveSibling("rankupConfig.json.migrated.bak");
@@ -3891,6 +4123,9 @@ public final class ConfigManager {
 
     private void writeJson(@Nonnull Path path, @Nonnull JsonObject data) throws Exception {
         AtomicFileUtil.writeStringAtomically(path, gson.toJson(data), StandardCharsets.UTF_8);
+        if (!readJsonRoot(path).equals(data)) {
+            throw new java.io.IOException("Configuration verification failed: " + path.getFileName());
+        }
     }
 
     @Nonnull
@@ -4073,17 +4308,6 @@ public final class ConfigManager {
             Log.info("Backed up legacy config.json to: " + backupPath);
         } catch (Exception e) {
             Log.warn("Failed to backup legacy config.json: " + e.getMessage());
-        }
-    }
-
-    private void backupJsonFile(@Nonnull Path path) {
-        try {
-            if (!Files.exists(path)) return;
-            Path backupPath = path.resolveSibling(path.getFileName().toString() + ".bak");
-            Files.move(path, backupPath, StandardCopyOption.REPLACE_EXISTING);
-            Log.warn("Backed up invalid config file to: " + backupPath);
-        } catch (Exception e) {
-            Log.warn("Failed to backup invalid config file: " + e.getMessage());
         }
     }
 
@@ -5479,6 +5703,7 @@ public final class ConfigManager {
             obj.addProperty("requiredCost", reward.getRequiredCost());
             obj.addProperty("rank", reward.getRank());
             obj.addProperty("autoClaim", reward.isAutoClaim());
+            obj.addProperty("repeatSeconds", reward.getRepeatSeconds());
             obj.add("commands", toArray(reward.getCommands()));
             obj.addProperty("broadcastMessage", reward.getBroadcastMessage());
             arr.add(obj);
@@ -5559,7 +5784,7 @@ public final class ConfigManager {
         }
         boolean autoClaim = bool(obj, "autoClaim", rank.isBlank());
 
-        return new PlaytimeRewardModel(id, requiredSeconds, requiredCost, rank, autoClaim, commands, broadcast);
+        return new PlaytimeRewardModel(id, requiredSeconds, requiredCost, rank, autoClaim, commands, broadcast).repeat(intVal(obj,"repeatSeconds",0));
     }
 
     private long parseRewardSeconds(@Nonnull JsonObject obj) {
@@ -5631,7 +5856,7 @@ public final class ConfigManager {
                 }
             }
             String broadcast = reward.getBroadcastMessage().trim();
-            out.add(new PlaytimeRewardModel(id, required, requiredCost, rank, autoClaim, commands, broadcast));
+            out.add(new PlaytimeRewardModel(id, required, requiredCost, rank, autoClaim, commands, broadcast).repeat(reward.getRepeatSeconds()));
         }
         return out;
     }

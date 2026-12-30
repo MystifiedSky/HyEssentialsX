@@ -44,6 +44,7 @@ public final class TpaAcceptCommand extends AbstractPlayerCommand {
         this.config = config;
         this.cooldowns = cooldowns;
         this.setPermissionGroups();
+        setAllowsExtraArguments(true);
         this.addAliases(new String[]{"tpaccept"});
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
@@ -69,7 +70,9 @@ public final class TpaAcceptCommand extends AbstractPlayerCommand {
             return;
         }
 
-        TPManager.LatestRequest latest = tpManager.getLatestTpaRequester(playerRef.getUuid());
+        String[] tokens = context.getInputString().trim().split("\\s+", 2);
+        TPManager.LatestRequest latest = tokens.length==1 ? tpManager.getLatestTpaRequester(playerRef.getUuid())
+            : tpManager.byCode(playerRef.getUuid(), tokens[1]);
         if (latest == null) {
             Messages.errKey(context, "tpa.accept.none", Map.of());
             return;
@@ -86,6 +89,7 @@ public final class TpaAcceptCommand extends AbstractPlayerCommand {
         boolean isHere = latest.type() == TPManager.TpaType.HERE;
 
         Ref<EntityStore> requesterRef = requester.getReference();
+        if (requesterRef==null || !requesterRef.isValid()) { Messages.errKey(context,"player.not_found",Map.of()); return; }
         Store<EntityStore> requesterStore = requesterRef.getStore();
         Ref<EntityStore> targetRef = ref;
         Store<EntityStore> targetStore = store;
@@ -124,7 +128,7 @@ public final class TpaAcceptCommand extends AbstractPlayerCommand {
                             return;
                         }
                         if (backSnapshot != null) {
-                            backManager.recordLocation(
+                            backManager.recordLocation("tpa",
                                     teleportedId,
                                     backSnapshot.worldName,
                                     backSnapshot.pos.x(), backSnapshot.pos.y(), backSnapshot.pos.z(),
@@ -157,7 +161,7 @@ public final class TpaAcceptCommand extends AbstractPlayerCommand {
 
         tpManager.cancel(requester.getUuid(), null);
         if (backSnapshot != null) {
-            backManager.recordLocation(
+            backManager.recordLocation("tpa",
                     teleportedId,
                     backSnapshot.worldName,
                     backSnapshot.pos.x(), backSnapshot.pos.y(), backSnapshot.pos.z(),

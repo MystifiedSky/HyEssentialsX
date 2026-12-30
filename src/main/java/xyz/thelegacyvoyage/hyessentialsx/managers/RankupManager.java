@@ -11,7 +11,6 @@ import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -116,7 +115,7 @@ public final class RankupManager {
         long playtimeSeconds = playtime.getPlaytimeSeconds(playerRef.getUuid());
         boolean playtimeMet = !config.isRankupPlaytimeEnabled() || tier.getPlaytimeSeconds() <= 0L
                 || playtimeSeconds >= tier.getPlaytimeSeconds();
-        long cost = tier.getCost();
+        long cost = config.isRankupCurrencyEnabled() ? tier.getCost() : 0L;
         boolean currencyMet = !config.isRankupCurrencyEnabled() || cost <= 0L
                 || economy.getBalance(playerRef.getUuid()) >= cost;
         return new Eligibility(playtimeMet, currencyMet, playtimeSeconds, cost);
@@ -126,18 +125,20 @@ public final class RankupManager {
         if (!isEnabled()) return false;
         Eligibility eligibility = checkEligibility(playerRef, tier);
         if (!eligibility.playtimeMet) return false;
-        if (config.isRankupCurrencyEnabled() && eligibility.cost > 0L) {
-            if (!useCurrency) return false;
-            if (!eligibility.currencyMet) return false;
-            if (!economy.withdraw(playerRef.getUuid(), eligibility.cost)) return false;
-        }
-
-        PlayerDataModel data = storage.getPlayerData(playerRef.getUuid());
-        data.setRankupTier(tier.getRank());
-        storage.savePlayerDataAsync(playerRef.getUuid(), data);
-
-        runRankupCommands(playerRef, tier);
-        Messages.sendPrefixedKey(playerRef, "rankup.success", Map.of("rank", tier.getRank()));
+        long charge = config.isRankupCurrencyEnabled() ? eligibility.cost : 0L;
+        if (charge > 0 && (!useCurrency || !eligibility.currencyMet)) return false;
+        UUID id = playerRef.getUuid();
+        RankupTier expected = getNextTier(id);
+        if (expected == null || !expected.getRank().equalsIgnoreCase(tier.getRank())) return false;
+        List<String> commands = tier.getCommands().stream().filter(c -> c != null && !c.isBlank())
+                .map(c -> c.replace("{player}", playerRef.getUsername()).replace("{rank}", tier.getRank())).toList();
+        var delivery = RewardDelivery.run(storage, id, "rank:" + tier.getRank(), commands, charge,
+                data -> data.setRankupTier(tier.getRank()), RewardDelivery::dispatch);
+        if (delivery == null) return false;
+        delivery.whenComplete((ignored, error) -> {
+            if (error == null) Messages.sendPrefixedKey(playerRef, "rankup.success", Map.of("rank", tier.getRank()));
+            else Messages.sendPrefixedKey(playerRef, "rewards.delivery_failed", Map.of());
+        });
         return true;
     }
 
@@ -191,138 +192,6 @@ public final class RankupManager {
             if (tier.getRank().equalsIgnoreCase(key)) return i;
         }
         return -1;
-    }
-
-    private void runRankupCommands(@Nonnull PlayerRef playerRef, @Nonnull RankupTier tier) {
-        List<String> commands = tier.getCommands();
-        if (commands.isEmpty()) return;
-        String playerName = playerRef.getUsername();
-        String rankName = tier.getRank();
-        for (String raw : commands) {
-            if (raw == null || raw.isBlank()) continue;
-            String cmd = raw.replace("{player}", playerName)
-                    .replace("{rank}", rankName);
-            dispatchConsoleCommand(cmd, playerRef);
-        }
-    }
-
-    private void dispatchConsoleCommand(@Nonnull String command, @Nonnull PlayerRef fallback) {
-        String cmd = command.startsWith("/") ? command.substring(1) : command;
-        Object manager = resolveCommandManager();
-        if (manager == null) return;
-        Object consoleSender = resolveConsoleSender();
-        if (consoleSender == null) {
-            consoleSender = createProxyConsoleSender();
-        }
-        Object sender = consoleSender != null ? consoleSender : fallback;
-        try {
-            Method handle = findHandleCommand(manager.getClass(), sender);
-            if (handle != null) {
-                handle.invoke(manager, sender, cmd);
-                return;
-            }
-            if (consoleSender == null && fallback != null) {
-                Method playerHandle = findHandleCommand(manager.getClass(), fallback);
-                if (playerHandle != null) {
-                    playerHandle.invoke(manager, fallback, cmd);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    @Nullable
-    private Method findHandleCommand(@Nonnull Class<?> managerClass, @Nonnull Object sender) {
-        Class<?> senderClass = sender.getClass();
-        for (Method method : managerClass.getMethods()) {
-            if (!method.getName().equals("handleCommand")) continue;
-            if (method.getParameterCount() != 2) continue;
-            Class<?>[] params = method.getParameterTypes();
-            if (params[1] != String.class) continue;
-            if (params[0].isAssignableFrom(senderClass)) {
-                return method;
-            }
-        }
-        return null;
-    }
-
-    @Nullable
-    private Object resolveCommandManager() {
-        try {
-            Class<?> cls = Class.forName("com.hypixel.hytale.server.core.command.system.CommandManager");
-            Method get = cls.getMethod("get");
-            return get.invoke(null);
-        } catch (Throwable ignored) {
-        }
-        try {
-            Class<?> cls = Class.forName("com.hypixel.hytale.server.core.command.CommandManager");
-            Method get = cls.getMethod("get");
-            return get.invoke(null);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
-    private Object resolveConsoleSender() {
-        try {
-            Class<?> moduleClass = Class.forName("com.hypixel.hytale.server.core.console.ConsoleModule");
-            Method get = moduleClass.getMethod("get");
-            Object module = get.invoke(null);
-            if (module == null) return null;
-            for (String name : List.of("getConsoleSender", "getSender", "getConsole")) {
-                try {
-                    Method method = module.getClass().getMethod(name);
-                    Object sender = method.invoke(module);
-                    if (sender != null) return sender;
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    @Nullable
-    private Object createProxyConsoleSender() {
-        Class<?> senderInterface = loadCommandSenderInterface();
-        if (senderInterface == null || !senderInterface.isInterface()) return null;
-        return java.lang.reflect.Proxy.newProxyInstance(
-                senderInterface.getClassLoader(),
-                new Class<?>[]{senderInterface},
-                (proxy, method, args) -> {
-                    String name = method.getName();
-                    if ("getDisplayName".equals(name)) return "Console";
-                    if ("getUuid".equals(name)) return new UUID(0L, 0L);
-                    if ("hasPermission".equals(name)) return true;
-                    if ("sendMessage".equals(name)) return null;
-                    Class<?> returnType = method.getReturnType();
-                    if (returnType == Void.TYPE) return null;
-                    if (!returnType.isPrimitive()) return null;
-                    if (returnType == Boolean.TYPE) return false;
-                    if (returnType == Byte.TYPE) return (byte) 0;
-                    if (returnType == Short.TYPE) return (short) 0;
-                    if (returnType == Integer.TYPE) return 0;
-                    if (returnType == Long.TYPE) return 0L;
-                    if (returnType == Float.TYPE) return 0f;
-                    if (returnType == Double.TYPE) return 0d;
-                    if (returnType == Character.TYPE) return '\0';
-                    return null;
-                }
-        );
-    }
-
-    @Nullable
-    private Class<?> loadCommandSenderInterface() {
-        try {
-            return Class.forName("com.hypixel.hytale.server.core.command.system.CommandSender");
-        } catch (Throwable ignored) {
-        }
-        try {
-            return Class.forName("com.hypixel.hytale.server.core.command.CommandSender");
-        } catch (Throwable ignored) {
-            return null;
-        }
     }
 
     public static final class Eligibility {

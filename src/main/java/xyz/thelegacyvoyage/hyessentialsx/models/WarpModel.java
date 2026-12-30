@@ -6,6 +6,18 @@ import java.util.Objects;
 public final class WarpModel {
 
     private String name;
+    private String creator;
+    private String description;
+    private long createdAt;
+    public String creator() { return creator==null?"-":creator; }
+    public String description() { return description==null?"":description; }
+    public long createdAt() { return createdAt; }
+    public void describe(String text) { description=text; }
+    public WarpModel createdBy(String player) {
+        creator=player;
+        createdAt=System.currentTimeMillis();
+        return this;
+    }
     private String worldName;
     private double x;
     private double y;

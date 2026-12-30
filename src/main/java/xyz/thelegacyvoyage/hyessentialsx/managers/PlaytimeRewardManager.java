@@ -12,8 +12,6 @@ import xyz.thelegacyvoyage.hyessentialsx.util.PlaceholderApiUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.TimeUtil;
 
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -74,8 +72,8 @@ public final class PlaytimeRewardManager {
 
         UUID playerId = playerRef.getUuid();
         PlayerDataModel data = storage.getPlayerData(playerId);
-        long playtimeSeconds = playtime.getPlaytimeSeconds(playerId);
-        boolean changed = false;
+        long playtimeSeconds = playtime.rewardSeconds(playerId);
+        if (!storage.isPlayerDataAvailable(playerId)) return;
 
         for (PlaytimeRewardModel reward : rewards) {
             if (!reward.isAutoClaim()) {
@@ -88,18 +86,10 @@ public final class PlaytimeRewardManager {
             if (reward.getRequiredSeconds() > playtimeSeconds) {
                 continue;
             }
-            if (data.hasClaimedPlaytimeReward(rewardId)) {
-                continue;
-            }
-
-            if (grantReward(playerRef, reward, playtimeSeconds)) {
-                data.addClaimedPlaytimeReward(rewardId);
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            storage.savePlayerDataAsync(playerId, data);
+            long period = reward.getRepeatSeconds()==0 ? 0 :
+                (playtimeSeconds-reward.getRequiredSeconds())/reward.getRepeatSeconds();
+            if (data.hasClaimedPlaytimeReward(rewardId) && period<=data.lastPeriod(rewardId)) continue;
+            grantReward(playerRef, reward, playtimeSeconds, period);
         }
     }
 
@@ -124,40 +114,20 @@ public final class PlaytimeRewardManager {
         }
     }
 
-    private boolean grantReward(@Nonnull PlayerRef playerRef,
-                                @Nonnull PlaytimeRewardModel reward,
-                                long playtimeSeconds) {
-        String rewardId = reward.getId().trim();
-        if (rewardId.isBlank()) {
-            return false;
-        }
-
-        boolean executedCommand = false;
-        for (String rawCommand : reward.getCommands()) {
-            if (rawCommand == null || rawCommand.isBlank()) {
-                continue;
-            }
-            String parsed = applyPlaceholders(rawCommand, playerRef, reward, playtimeSeconds).trim();
-            if (parsed.startsWith("/")) {
-                parsed = parsed.substring(1);
-            }
-            if (parsed.isBlank()) {
-                continue;
-            }
-            dispatchConsoleCommand(parsed, playerRef);
-            executedCommand = true;
-        }
-        boolean sentBroadcast = false;
+    private void grantReward(PlayerRef player, PlaytimeRewardModel reward, long seconds, long period) {
+        String id = reward.getId().trim();
+        List<String> commands = reward.getCommands().stream().filter(c -> c != null && !c.isBlank())
+                .map(c -> applyPlaceholders(c, player, reward, seconds).strip()).toList();
         String broadcast = reward.getBroadcastMessage();
-        if (!broadcast.isBlank()) {
-            String message = applyPlaceholders(broadcast, playerRef, reward, playtimeSeconds);
-            Universe universe = Universe.get();
-            if (universe != null) {
-                universe.sendMessage(Messages.m(message));
-                sentBroadcast = true;
-            }
-        }
-        return executedCommand || sentBroadcast;
+        if (commands.isEmpty() && broadcast.isBlank()) return;
+        String message = broadcast.isBlank() ? "" : applyPlaceholders(broadcast, player, reward, seconds);
+        var delivery = RewardDelivery.run(storage, player.getUuid(), "playtime:" + id, commands, 0,
+                data -> { data.addClaimedPlaytimeReward(id); data.recordPeriod(id,period); }, RewardDelivery::dispatch);
+        if (delivery == null) return;
+        delivery.whenComplete((ignored, error) -> {
+            if (error != null) Messages.sendPrefixedKey(player, "rewards.delivery_failed", java.util.Map.of());
+            else if (!message.isBlank()) Universe.get().sendMessage(Messages.m(message));
+        });
     }
 
     @Nonnull
@@ -185,124 +155,5 @@ public final class PlaytimeRewardManager {
                 .replace("%rank%", rank)
                 .replace("{rank}", rank);
         return PlaceholderApiUtil.applyString(playerRef, resolved);
-    }
-
-    private void dispatchConsoleCommand(@Nonnull String command, @Nonnull PlayerRef fallback) {
-        Object manager = resolveCommandManager();
-        if (manager == null) return;
-        Object consoleSender = resolveConsoleSender();
-        if (consoleSender == null) {
-            consoleSender = createProxyConsoleSender();
-        }
-        Object sender = consoleSender != null ? consoleSender : fallback;
-        try {
-            Method handle = findHandleCommand(manager.getClass(), sender);
-            if (handle != null) {
-                handle.invoke(manager, sender, command);
-                return;
-            }
-            if (consoleSender == null && fallback != null) {
-                Method playerHandle = findHandleCommand(manager.getClass(), fallback);
-                if (playerHandle != null) {
-                    playerHandle.invoke(manager, fallback, command);
-                }
-            }
-        } catch (Throwable t) {
-            Log.warn("Failed to execute playtime reward command '" + command + "': " + t.getMessage());
-        }
-    }
-
-    @Nullable
-    private Method findHandleCommand(@Nonnull Class<?> managerClass, @Nonnull Object sender) {
-        Class<?> senderClass = sender.getClass();
-        for (Method method : managerClass.getMethods()) {
-            if (!method.getName().equals("handleCommand")) continue;
-            if (method.getParameterCount() != 2) continue;
-            Class<?>[] params = method.getParameterTypes();
-            if (params[1] != String.class) continue;
-            if (params[0].isAssignableFrom(senderClass)) {
-                return method;
-            }
-        }
-        return null;
-    }
-
-    @Nullable
-    private Object resolveCommandManager() {
-        try {
-            Class<?> cls = Class.forName("com.hypixel.hytale.server.core.command.system.CommandManager");
-            Method get = cls.getMethod("get");
-            return get.invoke(null);
-        } catch (Throwable ignored) {
-        }
-        try {
-            Class<?> cls = Class.forName("com.hypixel.hytale.server.core.command.CommandManager");
-            Method get = cls.getMethod("get");
-            return get.invoke(null);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
-    private Object resolveConsoleSender() {
-        try {
-            Class<?> moduleClass = Class.forName("com.hypixel.hytale.server.core.console.ConsoleModule");
-            Method get = moduleClass.getMethod("get");
-            Object module = get.invoke(null);
-            if (module == null) return null;
-            for (String name : List.of("getConsoleSender", "getSender", "getConsole")) {
-                try {
-                    Method method = module.getClass().getMethod(name);
-                    Object sender = method.invoke(module);
-                    if (sender != null) return sender;
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    @Nullable
-    private Object createProxyConsoleSender() {
-        Class<?> senderInterface = loadCommandSenderInterface();
-        if (senderInterface == null || !senderInterface.isInterface()) return null;
-        return java.lang.reflect.Proxy.newProxyInstance(
-                senderInterface.getClassLoader(),
-                new Class<?>[]{senderInterface},
-                (proxy, method, args) -> {
-                    String name = method.getName();
-                    if ("getDisplayName".equals(name)) return "Console";
-                    if ("getUuid".equals(name)) return new UUID(0L, 0L);
-                    if ("hasPermission".equals(name)) return true;
-                    if ("sendMessage".equals(name)) return null;
-                    Class<?> returnType = method.getReturnType();
-                    if (returnType == Void.TYPE) return null;
-                    if (!returnType.isPrimitive()) return null;
-                    if (returnType == Boolean.TYPE) return false;
-                    if (returnType == Byte.TYPE) return (byte) 0;
-                    if (returnType == Short.TYPE) return (short) 0;
-                    if (returnType == Integer.TYPE) return 0;
-                    if (returnType == Long.TYPE) return 0L;
-                    if (returnType == Float.TYPE) return 0f;
-                    if (returnType == Double.TYPE) return 0d;
-                    if (returnType == Character.TYPE) return '\0';
-                    return null;
-                }
-        );
-    }
-
-    @Nullable
-    private Class<?> loadCommandSenderInterface() {
-        try {
-            return Class.forName("com.hypixel.hytale.server.core.command.system.CommandSender");
-        } catch (Throwable ignored) {
-        }
-        try {
-            return Class.forName("com.hypixel.hytale.server.core.command.CommandSender");
-        } catch (Throwable ignored) {
-            return null;
-        }
     }
 }

@@ -37,6 +37,20 @@ public final class AnnouncementCommand extends AbstractPlayerCommand {
         this.addSubCommand(new UiSubCommand());
         this.addSubCommand(new ListSubCommand());
         this.addSubCommand(new SendSubCommand());
+        this.addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("deliver","Deliver one preset","announcement.admin",(ctx,p,args)->{
+            var target=args.size()!=3?null:com.hypixel.hytale.server.core.universe.Universe.get().getPlayers().stream()
+                .filter(t->t.getUsername().equalsIgnoreCase(args.get(2))).findFirst().orElse(null);
+            var preset=args.size()==3?manager.getPreset(args.get(1)):null;
+            if (target==null || preset==null || (!preset.getPermission().isBlank() && !CommandPermissionUtil.hasPermission(target,preset.getPermission()))) {
+                xyz.thelegacyvoyage.hyessentialsx.util.Messages.errKey(ctx,"announcement.deliver",java.util.Map.of()); return;
+            }
+            if (manager.preview(args.get(1),target)) xyz.thelegacyvoyage.hyessentialsx.util.Messages.okKey(ctx,"community.sent",java.util.Map.of());
+        }));
+        this.addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("preview","Preview a preset", "announcement.admin",(ctx,p,args) -> {
+            var words=ctx.getInputString().strip().split("\\s+");
+            if (words.length!=3 || !manager.preview(words[2],p))
+                xyz.thelegacyvoyage.hyessentialsx.util.Messages.errKey(ctx,"announcement.preview_usage",java.util.Map.of());
+        }));
         this.addSubCommand(new NextSubCommand());
         this.addSubCommand(new CreateSubCommand());
         this.addSubCommand(new DeleteSubCommand());

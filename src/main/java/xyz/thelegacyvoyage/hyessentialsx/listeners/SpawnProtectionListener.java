@@ -89,7 +89,7 @@ public final class SpawnProtectionListener {
 
         double dx = Math.abs(pos.x() - spawn.x());
         double dz = Math.abs(pos.z() - spawn.z());
-        return dx <= radius && dz <= radius;
+        return config.protectionHeight(pos.y()) && dx <= radius && dz <= radius;
     }
 
     private static boolean isProtected(@Nonnull org.joml.Vector3d pos,
@@ -117,7 +117,7 @@ public final class SpawnProtectionListener {
 
         double dx = Math.abs(pos.x() - spawn.x());
         double dz = Math.abs(pos.z() - spawn.z());
-        return dx <= radius && dz <= radius;
+        return config.protectionHeight(pos.y()) && dx <= radius && dz <= radius;
     }
 
     private static boolean isSpawnProtectionWorldEnabled(@Nonnull World world, @Nonnull ConfigManager config) {
@@ -194,10 +194,13 @@ public final class SpawnProtectionListener {
                            @Nonnull Store<EntityStore> store,
                            @Nonnull CommandBuffer<EntityStore> buffer,
                            @Nonnull BreakBlockEvent event) {
-            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowBreak()) return;
             Ref<EntityStore> ref = chunk.getReferenceTo(index);
             PlayerRef player = store.getComponent(ref, PlayerRef.getComponentType());
             if (player == null || canBypass(player)) return;
+            if (config.buildLocked(store.getExternalData().getWorld().getName())) {
+                event.setCancelled(true); return;
+            }
+            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowBreak()) return;
             Vector3i pos = event.getTargetBlock();
             if (pos == null) return;
             Player playerEntity = store.getComponent(ref, Player.getComponentType());
@@ -234,10 +237,13 @@ public final class SpawnProtectionListener {
                            @Nonnull Store<EntityStore> store,
                            @Nonnull CommandBuffer<EntityStore> buffer,
                            @Nonnull PlaceBlockEvent event) {
-            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowPlace()) return;
             Ref<EntityStore> ref = chunk.getReferenceTo(index);
             PlayerRef player = store.getComponent(ref, PlayerRef.getComponentType());
             if (player == null || canBypass(player)) return;
+            if (config.buildLocked(store.getExternalData().getWorld().getName())) {
+                event.setCancelled(true); return;
+            }
+            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowPlace()) return;
             Vector3i pos = event.getTargetBlock();
             if (pos == null) return;
             Player playerEntity = store.getComponent(ref, Player.getComponentType());
@@ -274,10 +280,14 @@ public final class SpawnProtectionListener {
                            @Nonnull Store<EntityStore> store,
                            @Nonnull CommandBuffer<EntityStore> buffer,
                            @Nonnull DamageBlockEvent event) {
-            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowDamage()) return;
             Ref<EntityStore> ref = chunk.getReferenceTo(index);
             PlayerRef player = store.getComponent(ref, PlayerRef.getComponentType());
             if (player == null || canBypass(player)) return;
+            if (config.buildLocked(store.getExternalData().getWorld().getName())) {
+                event.setCancelled(true);
+                return;
+            }
+            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowDamage()) return;
             Vector3i pos = event.getTargetBlock();
             if (pos == null) return;
             Player playerEntity = store.getComponent(ref, Player.getComponentType());
@@ -318,7 +328,12 @@ public final class SpawnProtectionListener {
                            @Nonnull Store<EntityStore> store,
                            @Nonnull CommandBuffer<EntityStore> buffer,
                            @Nonnull Damage event) {
-            if (!config.isSpawnProtectionEnabled() || config.isSpawnProtectionAllowDamage()) return;
+            if (!config.isSpawnProtectionEnabled()) return;
+            if (config.isSpawnProtectionAllowDamage()) {
+                if (!config.blockPvp() || !(event.getSource() instanceof Damage.EntitySource source)) return;
+                var attacker=source.getRef();
+                if (attacker==null || !attacker.isValid() || store.getComponent(attacker,Player.getComponentType())==null) return;
+            }
             Ref<EntityStore> ref = chunk.getReferenceTo(index);
             PlayerRef player = store.getComponent(ref, PlayerRef.getComponentType());
             if (player == null || canBypass(player)) return;

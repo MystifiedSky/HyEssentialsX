@@ -42,7 +42,7 @@ public final class WhoisCommand extends CommandBase {
         super("whois", "Shows player information");
         this.storage = storage;
         this.setPermissionGroups();
-        this.addAliases(new String[]{"joindate"});
+
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.nameArg = withRequiredArg("player", "Player name", ArgTypes.STRING);
     }

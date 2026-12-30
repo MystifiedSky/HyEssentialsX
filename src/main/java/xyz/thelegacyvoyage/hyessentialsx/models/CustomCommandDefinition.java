@@ -8,6 +8,12 @@ import java.util.List;
 public final class CustomCommandDefinition {
 
     private final String name;
+    private List<String> actions=List.of();
+    public List<String> actions() { return actions; }
+    public CustomCommandDefinition actions(List<String> commands) {
+        actions=List.copyOf(commands);
+        return this;
+    }
     private final String message;
     private final String permission;
     private final List<String> aliases;

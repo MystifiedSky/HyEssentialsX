@@ -217,6 +217,12 @@ public class HyEssentialsXPlugin extends JavaPlugin {
     private static final HytaleLogger LOGGER = HytaleLogger.forEnclosingClass();
 
     private StorageManager storage;
+    private xyz.thelegacyvoyage.hyessentialsx.managers.ServerActivities activities;
+    public xyz.thelegacyvoyage.hyessentialsx.managers.CommunityManager community() { return community; }
+    private xyz.thelegacyvoyage.hyessentialsx.managers.PerkManager perks;
+    private xyz.thelegacyvoyage.hyessentialsx.commands.CommandDirectory directory;
+    public xyz.thelegacyvoyage.hyessentialsx.commands.CommandDirectory directory() { return directory; }
+    private xyz.thelegacyvoyage.hyessentialsx.managers.CommunityManager community;
     private SpawnManager spawnManager;
     private ConfigManager configManager;
     private TPManager tpManager;
@@ -268,6 +274,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
     private HologramService hologramService;
     private HyEssentialsXPlaceholderExpansion placeholderExpansion;
     private Path dataDirectory;
+    public Path archiveFolder() { return dataDirectory.resolve("seasons"); }
 
 
     public HyEssentialsXPlugin(@Nonnull JavaPluginInit init) {
@@ -309,6 +316,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
         if (storage != null) {
             storage.reloadCaches();
+            if (auctionHouseManager != null) auctionHouseManager.load();
         }
         if (languageManager != null && configManager != null) {
             languageManager.reload(configManager.getLanguage());
@@ -345,20 +353,12 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             economyHudManager.start();
             economyHudManager.refreshAll();
         }
+        removeCommandGuards();
         unregisterHyCommands();
         registerCommands();
         refreshPermissionVirtualGroups();
-        if (combatLogManager != null && configManager != null) {
-            combatLogManager.setConfig(configManager);
-            if (configManager.isCombatLogEnabled()) {
-                combatLogManager.wrapBlockedCommands(getCommandRegistry());
-            } else {
-                combatLogManager.unwrapBlockedCommands(getCommandRegistry());
-            }
-        }
-        if (freezeManager != null) {
-            freezeManager.wrapAllCommands(getCommandRegistry());
-        }
+        if (combatLogManager != null) combatLogManager.setConfig(configManager);
+        installCommandGuards();
         if (commandTreeRefreshManager != null) {
             commandTreeRefreshManager.reload();
         }
@@ -391,6 +391,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         Log.info("[HyEssentialsX] Setting up...");
         dataDirectory = resolveDataDirectory();
         configManager = new ConfigManager(dataDirectory);
+        configManager.pinHologramStartupState();
         Log.info("[HyEssentialsX] Config path: " + dataDirectory.resolve("config.json"));
         Log.info("[HyEssentialsX] AutoBroadcast present: " + configManager.hasAutoBroadcastSection());
         Log.info("[HyEssentialsX] Packet API: write(" + ServerVersion.packetWriteSignature() + ")"
@@ -413,7 +414,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         homeManager = new HomeManager(storage);
         warpManager = new WarpManager(storage);
         playerWarpManager = new PlayerWarpManager(storage);
-        kitManager = new KitManager(storage);
+        kitManager = new KitManager(storage,configManager);
         worldBorderManager = new WorldBorderManager(configManager);
         respawnInvulnerabilityManager = new RespawnInvulnerabilityManager(configManager);
         messageManager = new MessageManager();
@@ -421,9 +422,13 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         commandSpyManager = new CommandSpyManager(configManager, storage);
         nicknameManager = new NicknameManager(storage, configManager);
         ignoreManager = new IgnoreManager(storage);
+        tpManager.setIgnoreCheck((owner,sender) -> configManager.maintenanceActive() || ignoreManager.isIgnoring(owner,sender) || storage.getPlayerData(owner).preference("tpa","on").equals("off"));
         adminChatManager = new AdminChatManager();
         mailManager = new MailManager(storage, configManager);
         afkManager = new AfkManager(configManager);
+        afkManager.names(nicknameManager);
+        nicknameManager.afk(afkManager);
+        afkManager.bind(storage);
         muteManager = new MuteManager(storage);
         banManager = new BanManager(storage);
         warningEscalationManager = new WarningEscalationManager(storage, muteManager, banManager);
@@ -431,11 +436,18 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         combatLogManager = new CombatLogManager(configManager);
         freecamManager = new FreecamManager();
         freezeManager = new FreezeManager(storage);
+        perks=new xyz.thelegacyvoyage.hyessentialsx.managers.PerkManager(storage,economyManager,configManager,flyManager,freezeManager,combatLogManager);
+        flyManager.bind(perks);
         vanishManager = new VanishManager();
+        afkManager.vanish(vanishManager);
+        community = new xyz.thelegacyvoyage.hyessentialsx.managers.CommunityManager(storage,muteManager,vanishManager,afkManager,configManager);
         sleepPercentManager = new SleepPercentManager(configManager);
         economyAuditManager = new EconomyAuditManager(dataDirectory);
+        economyManager.audit(economyAuditManager);
         economyHudManager = new EconomyHudManager(configManager, storage, economyManager);
         playtimeManager = new PlaytimeManager(storage);
+        sleepPercentManager.bind(afkManager);
+        playtimeManager.bind(afkManager);
         playtimeRewardManager = new PlaytimeRewardManager(configManager, playtimeManager, storage);
         paycheckManager = new PaycheckManager(configManager, economyManager, storage, playtimeManager);
         scoreboardManager = new ScoreboardManager(configManager, storage, economyManager, playtimeManager, dataDirectory);
@@ -443,6 +455,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         statsManager = new StatsManager(storage, configManager);
         customCommandManager = new CustomCommandManager(dataDirectory);
         autoBroadcastManager = new AutoBroadcastManager(configManager);
+        autoBroadcastManager.bind(storage);
         commandTreeRefreshManager = new CommandTreeRefreshManager(configManager);
         shopManager = new ShopManager(storage, configManager);
         auctionHouseManager = new AuctionHouseManager(storage, configManager);
@@ -452,6 +465,10 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         AuctionHouseNpcInteractionRegistry.register(auctionHouseManager, economyManager, configManager);
         HyEssentialsXApiProvider.register(new DefaultHyEssentialsXApi(economyManager, playtimeManager, shopManager));
         hologramService = new HologramService(this, dataDirectory, configManager);
+        activities=new xyz.thelegacyvoyage.hyessentialsx.managers.ServerActivities(configManager,hologramService,combatLogManager,backManager,worldBorderManager,freezeManager,vanishManager);
+        activities.orders(new xyz.thelegacyvoyage.hyessentialsx.managers.OrderBook(storage,economyManager));
+        flyManager.activities(activities);
+        scoreboardManager.activities(activities);
         VaultUnlockedIntegration.configure(economyManager, storage);
         VaultUnlockedIntegration.refresh();
 
@@ -469,9 +486,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
         registerCommands();
         refreshPermissionVirtualGroups();
-        if (freezeManager != null) {
-            freezeManager.wrapAllCommands(getCommandRegistry());
-        }
+        installCommandGuards();
         registerListeners();
         registerWorldHooks();
         if (shopNpcFixTask != null) {
@@ -512,11 +527,8 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         Log.info("[HyEssentialsX] Shutting down...");
         if (combatLogManager != null) {
             combatLogManager.setShutdownInProgress(true);
-            combatLogManager.unwrapBlockedCommands(getCommandRegistry());
         }
-        if (freezeManager != null) {
-            freezeManager.unwrapAllCommands(getCommandRegistry());
-        }
+        removeCommandGuards();
         if (autoBroadcastManager != null) autoBroadcastManager.shutdown();
         if (afkManager != null) afkManager.shutdown();
         if (sleepPercentManager != null) sleepPercentManager.shutdown();
@@ -527,6 +539,8 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         if (scoreboardManager != null) scoreboardManager.shutdown();
         if (economyHudManager != null) economyHudManager.shutdown();
         if (commandTreeRefreshManager != null) commandTreeRefreshManager.shutdown();
+        if (activities != null) activities.end();
+        if (perks != null) perks.shutdown();
         if (flyManager != null) flyManager.shutdown();
         if (economyAuditManager != null) economyAuditManager.shutdown();
         if (shopNpcFixTask != null) shopNpcFixTask.stop();
@@ -596,17 +610,28 @@ public class HyEssentialsXPlugin extends JavaPlugin {
 
     private void registerCommands() {
         var registry = getCommandRegistry();
+        directory = new xyz.thelegacyvoyage.hyessentialsx.commands.CommandDirectory(configManager,storage,cooldownManager,economyManager,kitManager,combatLogManager);
         java.util.function.Consumer<AbstractCommand> reg = cmd -> {
             // Hytale 0.6.3 generates missing permissions while recursively assigning
             // command owners. Do this before wrapping so copied subcommands do not
             // resolve permissions through an unowned original parent command.
+            String actual=directory.registerName(cmd);
+            if (actual==null) { Log.warn("Skipped command: "+cmd.getName()); return; }
+            var names=cmd.getAliases().stream().filter(a->!a.equalsIgnoreCase(actual) && !directory.occupied(a)).toList();
+            directory.record(cmd,actual,names);
             cmd.setOwner(this);
-            AbstractCommand toRegister = cmd;
-            if (commandSpyManager != null) {
-                toRegister = commandSpyManager.wrap(toRegister);
+            AbstractCommand toRegister=cmd;
+            if (!actual.equals(cmd.getName()) || names.size()!=cmd.getAliases().size()) {
+                toRegister=new xyz.thelegacyvoyage.hyessentialsx.commands.chat.CommandSpyCommandWrapper(
+                    cmd,configManager.isCommandSpyEnabled()?commandSpyManager:null,actual,names);
+                Log.info("Registered /"+cmd.getName()+" as /"+actual+" with aliases "+names);
+            } else if (commandSpyManager!=null) {
+                toRegister=commandSpyManager.wrap(cmd);
             }
             if (combatLogManager != null) {
-                toRegister = combatLogManager.wrapIfBlocked(toRegister);
+                toRegister = combatLogManager.isBlockedCommand(cmd)
+                        ? new xyz.thelegacyvoyage.hyessentialsx.commands.combat.CombatLogCommandWrapper(toRegister,combatLogManager,configManager)
+                        : combatLogManager.wrapIfBlocked(toRegister);
             }
             registry.registerCommand(toRegister);
         };
@@ -633,6 +658,11 @@ public class HyEssentialsXPlugin extends JavaPlugin {
                 shopAdminDraftCache,
                 auctionHouseManager
         );
+        activities.register(reg);
+        reg.accept(perks.command("moonwalk"));
+        if (configManager.isEconomyEnabled()) reg.accept(perks.command("perks"));
+        directory.register(reg);
+        community.register(reg,socialSpyManager,commandSpyManager);
         reg.accept(new AdminCommandCenterCommand(dashboardContext));
         reg.accept(new HyEssentialsXPluginCommand(storage, spawnManager, dataDirectory, languageManager, dashboardContext));
         if (configManager.isCombatLogEnabled()) {
@@ -679,7 +709,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             reg.accept(new CommandSpyCommand(commandSpyManager));
         }
         if (configManager.isAdminChatEnabled()) {
-            reg.accept(new AdminChatCommand(adminChatManager, configManager));
+            reg.accept(new AdminChatCommand(adminChatManager, configManager, muteManager));
         }
         if (configManager.isBroadcastEnabled()) {
             reg.accept(new BroadcastCommand(configManager, autoBroadcastManager));
@@ -688,7 +718,8 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         reg.accept(new ClearChatCommand());
         reg.accept(new MailCommand(mailManager, storage, configManager, cooldownManager, nicknameManager));
         if (configManager.isEconomyEnabled()) {
-            reg.accept(new PayCommand(economyManager, cooldownManager, economyAuditManager));
+            reg.accept(new xyz.thelegacyvoyage.hyessentialsx.commands.economy.OrdersCommand(storage,economyManager));
+            new xyz.thelegacyvoyage.hyessentialsx.commands.economy.CommerceTools(storage,economyManager,cooldownManager,economyAuditManager,muteManager).register(reg);
             reg.accept(new MoneyCommand(economyManager, storage, cooldownManager, economyAuditManager));
             reg.accept(new BalanceTopCommand(economyManager, storage, configManager, cooldownManager));
             if (economyHudManager != null) {
@@ -698,6 +729,52 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
         if (configManager.isAuctionHouseEnabled() && configManager.isEconomyEnabled() && auctionHouseManager != null) {
             reg.accept(new AuctionHouseCommand(auctionHouseManager, economyManager, configManager));
+        }
+        if (configManager.isKitsEnabled() || configManager.isAuctionHouseEnabled()) {
+            reg.accept(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("recover","Claim reserved kits or expired auctions","recover",(ctx,p,args)->{
+                var world=com.hypixel.hytale.server.core.universe.Universe.get().getWorld(p.getWorldUuid());
+                if (world==null) return;
+                world.execute(()->{
+                    var ref=p.getReference();
+                    if (ref==null || !ref.isValid() || ref.getStore()!=world.getEntityStore().getStore()) return;
+                    var pending=storage.getPlayerData(p.getUuid()).pendingKit();
+                    if (!args.isEmpty() && args.getFirst().equalsIgnoreCase("kit")) {
+                        var player=ref.getStore().getComponent(ref,com.hypixel.hytale.server.core.entity.entities.Player.getComponentType());
+                        var ok=player!=null && kitManager.recover(p.getUuid(),player);
+                        xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,ok?"kit.collected":pending==null?"recover.empty":"kit.inventory_full",java.util.Map.of());
+                        return;
+                    }
+                    if (pending!=null && args.isEmpty()) xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,"community.setting",java.util.Map.of("key","/recover kit","value",pending.name()));
+                    if (auctionHouseManager==null || !configManager.isAuctionHouseEnabled() || !configManager.isEconomyEnabled()
+                            || !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),"hyessentialsx.auctionhouse.use")) {
+                        if (pending==null) xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,"recover.empty",java.util.Map.of());
+                        return;
+                    }
+                    var account=storage.getPlayerData(p.getUuid());
+                    java.util.List<String> bought;
+                    synchronized(account) { bought=java.util.List.copyOf(account.purchases().keySet()); }
+                    for (var key:bought) {
+                        if (args.isEmpty()) xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,"auction.pending",java.util.Map.of("id",key));
+                        else if (key.equals(args.getFirst())) {
+                            var player=ref.getStore().getComponent(ref,com.hypixel.hytale.server.core.entity.entities.Player.getComponentType());
+                            if (player==null) return;
+                            var slots=xyz.thelegacyvoyage.hyessentialsx.util.InventoryUtil.getCombinedInventory(xyz.thelegacyvoyage.hyessentialsx.util.InventoryUtil.inventoryOf(player));
+                            boolean ok=auctionHouseManager.collect(p.getUuid(),key,slots);
+                            xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,ok?"auction.collected":"auction.pending",java.util.Map.of("id",key));
+                            return;
+                        }
+                    }
+                    var items=auctionHouseManager.listOwn(p.getUuid()).stream().filter(l ->
+                        "expired".equals(l.getStatus()) || "cancelled".equals(l.getStatus())).toList();
+                    if (items.isEmpty() && pending==null && bought.isEmpty()) { xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,"recover.empty",java.util.Map.of()); return; }
+                    var page=new xyz.thelegacyvoyage.hyessentialsx.ui.AuctionHouseUI(p,auctionHouseManager,economyManager,configManager);
+                    for (var item:items) {
+                        if (args.isEmpty()) xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendKey(ctx,"community.setting",
+                            java.util.Map.of("key","/recover "+item.getId(),"value",item.getQuantity()+" "+item.getItemId()));
+                        else if (args.getFirst().equals(item.getId())) page.claim(ref,ref.getStore(),item.getId(),false);
+                    }
+                });
+            }));
         }
         if (configManager.isHomesEnabled()) {
             reg.accept(new ImportHomesCommand(storage, dataDirectory));
@@ -718,7 +795,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         reg.accept(new GodCommand(godManager, cooldownManager));
         reg.accept(new HealCommand(cooldownManager));
         reg.accept(new InfiniteStaminaCommand(staminaManager));
-        reg.accept(new ListCommand(cooldownManager, nicknameManager));
+        reg.accept(new ListCommand(cooldownManager, nicknameManager, vanishManager, afkManager));
         if (configManager.isRulesEnabled()) {
             reg.accept(new RulesCommand(configManager, cooldownManager));
         }
@@ -729,7 +806,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             reg.accept(new DiscordCommand(configManager, cooldownManager));
         }
         if (configManager.isNearEnabled()) {
-            reg.accept(new NearCommand(configManager, cooldownManager));
+            reg.accept(new NearCommand(configManager, cooldownManager, vanishManager));
         }
         if (configManager.isAfkEnabled()) {
             reg.accept(new AfkCommand(afkManager, configManager, cooldownManager));
@@ -760,6 +837,8 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
         if (configManager.isAdminShopsEnabled()) {
             reg.accept(new ShopCommand(shopManager, economyManager, shopAdminDraftCache));
+            for (String name:java.util.List.of("buy","sell","sellall","worth"))
+                reg.accept(new xyz.thelegacyvoyage.hyessentialsx.commands.shop.QuickTradeCommand(name,shopManager,economyManager,shopAdminDraftCache));
         }
         if (configManager.isPlayerShopsEnabled() || configManager.isAdminShopsEnabled()) {
             reg.accept(new PlayerShopCommand(shopManager, economyManager, playerWarpManager, shopAdminDraftCache, configManager, storage, auctionHouseManager));
@@ -841,7 +920,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         if (shopManager != null && economyManager != null && shopAdminDraftCache != null) {
             new ShopNpcListener(shopManager, economyManager, shopAdminDraftCache).register(bus);
         }
-        new ChatModerationListener(muteManager, adminChatManager, configManager, nicknameManager).register(bus);
+        new ChatModerationListener(muteManager, adminChatManager, configManager, nicknameManager, community).register(bus);
         new CommandSpyListener(commandSpyManager).register(bus);
         new IpBanListener(ipBanManager, storage).register(bus);
         new CleanupListener(tpManager, backManager, flyManager, godManager, staminaManager, vanishManager).register(bus);
@@ -892,9 +971,9 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             }
             // Only sync if a spawn exists; initialization will happen in /spawn as needed
             spawnManager.syncWorldSpawnProvider();
-            if (combatLogManager != null && configManager != null && configManager.isCombatLogEnabled()) {
-                combatLogManager.wrapBlockedCommands(getCommandRegistry());
-            }
+            // Other plugins may have registered more commands during startup.
+            removeCommandGuards();
+            installCommandGuards();
         });
     }
 
@@ -936,6 +1015,18 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
     }
 
+    private void installCommandGuards() {
+        Object manager = resolveCommandManager();
+        if (combatLogManager != null) combatLogManager.wrapBlockedCommands(manager);
+        if (freezeManager != null) freezeManager.wrapAllCommands(manager);
+    }
+
+    private void removeCommandGuards() {
+        Object manager = resolveCommandManager();
+        if (freezeManager != null) freezeManager.unwrapAllCommands(manager);
+        if (combatLogManager != null) combatLogManager.unwrapBlockedCommands(manager);
+    }
+
     private void unregisterHyCommands() {
         Object manager = resolveCommandManager();
         if (manager == null) {
@@ -948,6 +1039,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         }
         int removedCount = 0;
         Set<Object> removed = new HashSet<>();
+        Set<Object> removedKeys = new HashSet<>();
         @SuppressWarnings("unchecked")
         Iterator<? extends Map.Entry<?, ?>> iterator = ((Map<?, ?>) commands).entrySet().iterator();
         while (iterator.hasNext()) {
@@ -955,6 +1047,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             Object command = entry.getValue();
             if (isHyCommand(command)) {
                 removed.add(command);
+                removedKeys.add(entry.getKey());
                 iterator.remove();
                 removedCount++;
             }
@@ -965,7 +1058,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
             while (aliasIterator.hasNext()) {
                 Map.Entry<?, ?> entry = aliasIterator.next();
                 Object value = entry.getValue();
-                if (removed.contains(value) || isHyCommand(value)) {
+                if (removed.contains(value) || removedKeys.contains(value) || isHyCommand(value)) {
                     aliasIterator.remove();
                 }
             }
@@ -979,6 +1072,7 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         if (command == null) {
             return false;
         }
+        if (command instanceof AbstractCommand cmd && cmd.getOwner() != null) return cmd.getOwner() == this;
         String className = command.getClass().getName();
         return className.startsWith("xyz.thelegacyvoyage.hyessentialsx.");
     }

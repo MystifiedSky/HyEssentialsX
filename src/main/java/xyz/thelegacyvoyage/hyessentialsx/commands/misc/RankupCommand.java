@@ -56,6 +56,18 @@ public final class RankupCommand extends AbstractPlayerCommand {
         this.cooldowns = cooldowns;
         this.setPermissionGroups();
         this.addSubCommand(new ConfirmCommand());
+        addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("why","Check rank requirements","rankup",(ctx,p,args) -> {
+            if (!rankups.isEnabled()) { Messages.warnKey(ctx,"rankup.disabled",Map.of()); return; }
+            var next=rankups.getNextTier(p.getUuid());
+            if (next==null) { Messages.warnKey(ctx,"rankup.maxed",Map.of()); return; }
+            var e=rankups.checkEligibility(p,next);
+            long fee=cooldowns.getEffectivePrice(ctx.sender(),p,CooldownKeys.RANKUP,BYPASS_PERMISSION);
+            Messages.sendKey(ctx,"rankup.why",Map.of("rank",next.getRank(),"cost",economy.formatAmount(e.cost),
+                "fee",economy.formatAmount(fee),"balance",economy.formatAmount(economy.getBalance(p.getUuid())),
+                "time",formatHours(e.playtimeMet?0:Math.max(0,next.getPlaytimeSeconds()-e.playtimeSeconds))));
+            String benefit=config.rankBenefit(next.getRank());
+            if (!benefit.isBlank()) Messages.sendKey(ctx,"community.setting",Map.of("key",next.getRank(),"value",benefit));
+        }));
         this.addSubCommand(new AdminCommand());
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }

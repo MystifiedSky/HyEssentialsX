@@ -1,7 +1,6 @@
 package xyz.thelegacyvoyage.hyessentialsx.util;
 
 import com.hypixel.hytale.server.core.io.PacketHandler;
-import com.hypixel.hytale.server.core.io.netty.NettyUtil;
 import com.hypixel.hytale.protocol.io.ChannelConnection;
 import io.netty.channel.Channel;
 
@@ -32,13 +31,6 @@ public final class IpUtil {
             if (!(connection instanceof Channel channel)) {
                 return extractFromString(connection.formatRemoteAddress());
             }
-            try {
-                SocketAddress socketAddress = NettyUtil.getRemoteSocketAddress(channel);
-                String resolved = extractFromSocketAddress(socketAddress);
-                if (resolved != null) return resolved;
-            } catch (NoClassDefFoundError | Exception ignored) {
-            }
-
             SocketAddress direct = channel.remoteAddress();
             SocketAddress parent = channel.parent() != null ? channel.parent().remoteAddress() : null;
             SocketAddress address = findRemoteAddress(direct, 4);

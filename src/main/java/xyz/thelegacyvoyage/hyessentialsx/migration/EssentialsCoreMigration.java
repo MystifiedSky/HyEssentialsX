@@ -147,15 +147,6 @@ public final class EssentialsCoreMigration extends ModMigration {
         }
     }
 
-    @Override
-    public int migrateKits() throws Exception {
-        Path kitsFile = sourceDir.resolve("kits.toml");
-        if (!Files.exists(kitsFile)) {
-            return 0;
-        }
-        Log.warn("[HyEssentialsX] EssentialsCore kits.toml detected. Manual migration required.");
-        return 0;
-    }
 
     private static final class EssentialsCoreLocationData {
         String world;

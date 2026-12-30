@@ -3,6 +3,9 @@ package xyz.thelegacyvoyage.hyessentialsx.models;
 public final class BackPointModel {
 
     private String worldName;
+    private String cause;
+    public String getCause() { return cause == null ? "teleport" : cause; }
+    public void setCause(String cause) { this.cause = cause; }
     private double x;
     private double y;
     private double z;

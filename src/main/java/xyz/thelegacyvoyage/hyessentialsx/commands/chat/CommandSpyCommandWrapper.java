@@ -19,10 +19,14 @@ public final class CommandSpyCommandWrapper extends AbstractCommand {
     private final CommandSpyManager commandSpy;
 
     public CommandSpyCommandWrapper(@Nonnull AbstractCommand delegate, @Nonnull CommandSpyManager commandSpy) {
-        super(delegate.getName(), delegate.getDescription());
+        this(delegate,commandSpy,delegate.getName(),java.util.List.copyOf(delegate.getAliases()));
+    }
+
+    public CommandSpyCommandWrapper(AbstractCommand delegate, CommandSpyManager commandSpy,String name,java.util.List<String> aliases) {
+        super(name, delegate.getDescription());
         this.delegate = delegate;
         this.commandSpy = commandSpy;
-        CommandWrapperUtil.mirrorCommandShape(this, delegate);
+        CommandWrapperUtil.mirrorCommandShape(this, delegate,aliases);
     }
 
     @Nonnull
@@ -35,7 +39,7 @@ public final class CommandSpyCommandWrapper extends AbstractCommand {
     public CompletableFuture<Void> acceptCall(@Nonnull CommandSender sender,
                                               @Nonnull ParserContext context,
                                               @Nonnull ParseResult parseResult) {
-        commandSpy.notifyCommand(sender, delegate.getName(), commandText(context));
+        if (commandSpy!=null) commandSpy.notifyCommand(sender, delegate.getName(), commandText(context));
         return delegate.acceptCall(sender, context, parseResult);
     }
 

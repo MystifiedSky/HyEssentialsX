@@ -44,7 +44,21 @@ public final class AuctionHouseCommand extends AbstractPlayerCommand {
         this.economy = economy;
         this.config = config;
         this.setPermissionGroups();
-        this.addAliases(new String[]{"auction"});
+        this.addAliases(new String[]{"auction","ah"});
+        addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("sales","Recent auction sales","auctionhouse.use",(ctx,p,args)-> {
+            var sales=manager.recentSales(args.size()>1?args.get(1):"");
+            if (sales.isEmpty()) Messages.sendKey(ctx,"receipts.empty",java.util.Map.of());
+            for (var sale:sales) Messages.sendKey(ctx,"community.setting",java.util.Map.of(
+                "key",sale.getQuantity()+" "+sale.getItemId(),"value",economy.formatAmount(sale.getPrice())+" / "+java.time.Instant.ofEpochMilli(sale.getSoldAt())));
+        }));
+        addSubCommand(new xyz.thelegacyvoyage.hyessentialsx.commands.PlayerTool("watch","Set a price alert","auctionhouse.use",(ctx,p,args)-> {
+            var input=ctx.getInputString().trim().split("\\s+");
+            if (input.length==3 && input[2].equalsIgnoreCase("off")) manager.watch(p,"",0L);
+            else if (input.length==4 && economy.parseAmount(input[3])>0)
+                manager.watch(p,input[2],economy.parseAmount(input[3]));
+            else { Messages.errKey(ctx,"auction.watch_usage",java.util.Map.of()); return; }
+            Messages.okKey(ctx,"auction.watch_set",java.util.Map.of());
+        }));
         this.addSubCommand(new NpcSubCommand());
         CommandPermissionUtil.apply(this, USE_PERMISSION);
     }

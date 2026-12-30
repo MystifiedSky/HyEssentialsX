@@ -1,0 +1,39 @@
+$C = "../Common.ui";
+
+$C.@PageOverlay {
+  LayoutMode: Middle;
+
+  $C.@DecoratedContainer {
+    @CloseButton = true;
+    Anchor: (Width: 560, Height: 660);
+
+    #Title {
+      Group {
+        $C.@Title { @Text = ""; }
+
+        Label {
+          Anchor: (Full: 0);
+          Style: (FontSize: 24, TextColor: #f5f7ff, RenderBold: true, RenderUppercase: true, LetterSpacing: 2, HorizontalAlignment: Center, VerticalAlignment: Center);
+          Text: "Settings";
+        }
+      }
+    }
+
+    #Content {
+      LayoutMode: Top;
+      Padding: (Horizontal: 14, Top: 2, Bottom: 14);
+
+      $C.@SecondaryTextButton #choice0 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice1 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice2 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice3 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice4 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice5 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice6 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice7 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice8 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice9 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+      $C.@SecondaryTextButton #choice10 { @Text = ""; Anchor: (Height: 39, Bottom: 6); }
+    }
+  }
+}

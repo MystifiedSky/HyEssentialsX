@@ -20,6 +20,8 @@ import xyz.thelegacyvoyage.hyessentialsx.managers.EconomyManager;
 import xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 
+import xyz.thelegacyvoyage.hyessentialsx.managers.CommandCooldownManager;
+import xyz.thelegacyvoyage.hyessentialsx.util.CooldownKeys;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.ArrayList;
@@ -37,6 +39,7 @@ public final class PayUI extends InteractiveCustomUIPage<PayUI.PayUIEventData> {
     private final PlayerRef playerRef;
     private final EconomyManager economy;
     private final EconomyAuditManager audit;
+    private final CommandCooldownManager cooldowns;
 
     private String searchQuery = "";
     private String selectedPlayerUuid;
@@ -44,11 +47,12 @@ public final class PayUI extends InteractiveCustomUIPage<PayUI.PayUIEventData> {
 
     public PayUI(@Nonnull PlayerRef playerRef,
                  @Nonnull EconomyManager economy,
-                 @Nonnull EconomyAuditManager audit) {
+                 @Nonnull EconomyAuditManager audit, @Nonnull CommandCooldownManager cooldowns) {
         super(playerRef, CustomPageLifetime.CanDismiss, PayUIEventData.CODEC);
         this.playerRef = playerRef;
         this.economy = economy;
         this.audit = audit;
+        this.cooldowns = cooldowns;
     }
 
     @Override
@@ -181,7 +185,9 @@ public final class PayUI extends InteractiveCustomUIPage<PayUI.PayUIEventData> {
         }
     }
 
-    private void handleConfirm() {
+    private boolean settled;
+    private synchronized void handleConfirm() {
+        if (settled || playerRef.getReference()==null || !playerRef.getReference().isValid()) return;
         if (!CommandPermissionUtil.hasPermission(playerRef, PERMISSION_NODE)) {
             Messages.sendPrefixedKey(playerRef, "error.no_permission", Map.of("command", "/pay"));
             return;
@@ -220,11 +226,19 @@ public final class PayUI extends InteractiveCustomUIPage<PayUI.PayUIEventData> {
             return;
         }
 
-        if (!economy.withdraw(playerRef.getUuid(), amount)) {
-            Messages.sendPrefixedKey(playerRef, "economy.insufficient_funds", Map.of());
+        String bypass = PERMISSION_NODE + ".bypass";
+        if (!economy.isEnabled() || playerRef.getWorldUuid() == null || !cooldowns.canUse(playerRef, CooldownKeys.PAY, "/pay", bypass,
+                Universe.get().getWorld(playerRef.getWorldUuid()))) return;
+        long fee = cooldowns.getEffectivePrice(playerRef, playerRef, CooldownKeys.PAY, bypass);
+        if (!economy.transfer(playerRef.getUuid(), target.getUuid(), amount, fee)) {
+            Messages.sendPrefixedKey(playerRef, "economy.transaction_failed", Map.of());
             return;
         }
-        economy.deposit(target.getUuid(), amount);
+        settled=true;
+        economy.flow(playerRef.getUuid(),"REMOVE_PAYMENT_FEE",fee);
+        cooldowns.recordUse(playerRef, CooldownKeys.PAY);
+        if (fee > 0) Messages.sendPrefixedKey(playerRef, "command.price.charged",
+                Map.of("command", "/pay", "price", economy.formatAmount(fee)));
 
         String formatted = economy.formatAmount(amount);
         Messages.sendPrefixedKey(playerRef, "economy.pay.sent", Map.of(

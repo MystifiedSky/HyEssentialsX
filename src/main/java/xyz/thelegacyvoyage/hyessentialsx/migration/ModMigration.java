@@ -48,9 +48,6 @@ public abstract class ModMigration {
         return Collections.emptyList();
     }
 
-    public int migrateKits() throws Exception {
-        return 0;
-    }
 
     @Nonnull
     public List<UserEntry> migrateUsers() throws Exception {
@@ -152,7 +149,57 @@ public abstract class ModMigration {
         }
     }
 
+    static class Extras {
+        @com.google.gson.annotations.SerializedName(value="ignoredPlayers",alternate={"ignoredPlayerIds","ignores","ignored"})
+        com.google.gson.JsonElement ignored;
+        @com.google.gson.annotations.SerializedName(value="kitCooldowns",alternate={"lastKitUse","kitLastUsed"})
+        com.google.gson.JsonElement kits;
+        com.google.gson.JsonElement ipHistory;
+
+        private static long epoch(com.google.gson.JsonElement value) {
+            try {
+                long time=value.getAsLong();
+                return time<1_000_000_000L?0:time<10_000_000_000L?time*1000:time;
+            } catch (RuntimeException invalid) { return 0; }
+        }
+
+        int apply(UUID owner,xyz.thelegacyvoyage.hyessentialsx.models.PlayerDataModel data,int days) {
+            int skipped=0;
+            long now=System.currentTimeMillis();
+            if (ignored!=null && ignored.isJsonArray()) {
+                for (var value:ignored.getAsJsonArray()) {
+                    try {
+                        UUID id=UUID.fromString(value.getAsString());
+                        if (!id.equals(owner)) data.addIgnoredPlayer(id);
+                    } catch (RuntimeException invalid) { skipped++; }
+                }
+            } else if (ignored!=null) skipped++;
+            if (kits!=null && kits.isJsonObject()) {
+                for (var pair:kits.getAsJsonObject().entrySet()) {
+                    long date=epoch(pair.getValue());
+                    String key=pair.getKey().strip().toLowerCase(java.util.Locale.ROOT);
+                    if (date==0 || date>now || key.isEmpty()) { skipped++; continue; }
+                    data.getKitCooldowns().merge(key,date,Math::max);
+                }
+            } else if (kits!=null) skipped++;
+            if (days>0 && ipHistory!=null && ipHistory.isJsonObject()) {
+                for (var pair:ipHistory.getAsJsonObject().entrySet()) {
+                    long date=epoch(pair.getValue());
+                    if (date>now || date<now-days*86400000L || !pair.getKey().matches("[0-9A-Fa-f:.]{2,45}")) { skipped++; continue; }
+                    String ip=xyz.thelegacyvoyage.hyessentialsx.util.IpUtil.normalizeIp(pair.getKey());
+                    var history=data.getIpHistory();
+                    if (ip==null || history.size()>=20) { skipped++; continue; }
+                    if (history.stream().noneMatch(h -> ip.equals(h.getIp())))
+                        history.add(new xyz.thelegacyvoyage.hyessentialsx.models.IpHistoryModel(ip,date));
+                }
+            } else if (ipHistory!=null) skipped++;
+            return skipped;
+        }
+    }
+
     public static final class UserEntry {
+        Extras extras;
+        UserEntry extras(Extras extras) { this.extras=extras; return this; }
         private final UUID playerId;
         private final String name;
         private final Long balance;

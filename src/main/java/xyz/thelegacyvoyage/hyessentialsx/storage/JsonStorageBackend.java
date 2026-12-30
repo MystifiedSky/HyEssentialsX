@@ -38,21 +38,32 @@ public final class JsonStorageBackend implements StorageBackend {
             Files.createDirectories(this.dataFolder);
             Files.createDirectories(playersFolder());
         } catch (Exception e) {
-            Log.error("Failed to create data folders under: " + this.dataFolder, e);
+            throw new IllegalStateException("Cannot create player storage", e);
+        }
+        try {
+            replayAccounts();
+        } catch (Exception failure) {
+            throw new IllegalStateException("Cannot recover pending account transaction", failure);
         }
     }
 
     @Override
     @Nullable
-    public PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
+    public synchronized PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
+        try {
+            replayAccounts();
+        } catch (Exception pending) {
+            Log.error("Cannot read accounts until pending changes are recovered", pending);
+            return null;
+        }
         Path file = playerFile(uuid);
-        if (!Files.exists(file)) {
+        if (Files.notExists(file)) {
             return new PlayerDataModel();
         }
         try {
             String json = Files.readString(file, StandardCharsets.UTF_8);
             PlayerDataModel loaded = gson.fromJson(json, PlayerDataModel.class);
-            return loaded != null ? loaded : new PlayerDataModel();
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load player data for " + uuid + ": " + e.getMessage());
             return null;
@@ -60,11 +71,41 @@ public final class JsonStorageBackend implements StorageBackend {
     }
 
     @Override
-    public void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
+    public synchronized void commitAccounts(Map<UUID, PlayerDataModel> accounts) throws Exception {
+        replayAccounts();
+        AtomicFileUtil.writeStringAtomically(journal(), gson.toJson(accounts), StandardCharsets.UTF_8);
+        // Publishing the journal is the commit point. Replaying complete snapshots is idempotent.
         try {
+            replayAccounts();
+        } catch (Exception pending) {
+            Log.error("Account transaction committed. Player files pending recovery.", pending);
+        }
+    }
+
+    private Path journal() {
+        return dataFolder.resolve("pending-accounts.json");
+    }
+
+    private void replayAccounts() throws Exception {
+        if (Files.notExists(journal())) return;
+        Map<UUID, PlayerDataModel> accounts = gson.fromJson(Files.readString(journal()),
+                new TypeToken<Map<UUID, PlayerDataModel>>() {}.getType());
+        if (accounts == null || accounts.isEmpty() || accounts.containsValue(null)) {
+            throw new IllegalStateException("Invalid pending account transaction");
+        }
+        for (var entry : accounts.entrySet()) {
+            AtomicFileUtil.writeStringAtomically(playerFile(entry.getKey()), gson.toJson(entry.getValue()), StandardCharsets.UTF_8);
+        }
+        Files.delete(journal());
+    }
+
+    @Override
+    public synchronized void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
+        try {
+            replayAccounts();
             AtomicFileUtil.writeStringAtomically(playerFile(uuid), gson.toJson(data), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save player data for " + uuid + ": " + e.getMessage());
+            throw new IllegalStateException("Failed to save player data for " + uuid, e);
         }
     }
 
@@ -94,15 +135,16 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public Map<String, WarpModel> loadWarps() {
         Path file = warpsFile();
-        if (!Files.exists(file)) return new HashMap<>();
+        if (Files.notExists(file)) return new HashMap<>();
         try {
             Type type = new TypeToken<Map<String, WarpModel>>() {}.getType();
             String json = Files.readString(file, StandardCharsets.UTF_8);
             Map<String, WarpModel> loaded = gson.fromJson(json, type);
-            return loaded != null ? new HashMap<>(loaded) : new HashMap<>();
+            if (loaded == null) throw new IllegalStateException("Null shared dataset");
+            return new HashMap<>(loaded);
         } catch (Exception e) {
             Log.warn("Failed to load warps.json: " + e.getMessage());
-            return new HashMap<>();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -111,7 +153,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(warpsFile(), gson.toJson(warps), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save warps.json: " + e.getMessage());
+            throw new IllegalStateException("Failed to save warps.json", e);
         }
     }
 
@@ -119,15 +161,16 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public Map<String, KitModel> loadKits() {
         Path file = kitsFile();
-        if (!Files.exists(file)) return new HashMap<>();
+        if (Files.notExists(file)) return new HashMap<>();
         try {
             Type type = new TypeToken<Map<String, KitModel>>() {}.getType();
             String json = Files.readString(file, StandardCharsets.UTF_8);
             Map<String, KitModel> loaded = gson.fromJson(json, type);
-            return loaded != null ? new HashMap<>(loaded) : new HashMap<>();
+            if (loaded == null) throw new IllegalStateException("Null shared dataset");
+            return new HashMap<>(loaded);
         } catch (Exception e) {
             Log.warn("Failed to load kits.json: " + e.getMessage());
-            return new HashMap<>();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -136,7 +179,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(kitsFile(), gson.toJson(kits), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save kits.json: " + e.getMessage());
+            throw new IllegalStateException("Failed to save kits.json", e);
         }
     }
 
@@ -144,15 +187,16 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public Map<String, ShopModel> loadShops() {
         Path file = shopsFile();
-        if (!Files.exists(file)) return new HashMap<>();
+        if (Files.notExists(file)) return new HashMap<>();
         try {
             Type type = new TypeToken<Map<String, ShopModel>>() {}.getType();
             String json = Files.readString(file, StandardCharsets.UTF_8);
             Map<String, ShopModel> loaded = gson.fromJson(json, type);
-            return loaded != null ? new HashMap<>(loaded) : new HashMap<>();
+            if (loaded == null) throw new IllegalStateException("Null shared dataset");
+            return new HashMap<>(loaded);
         } catch (Exception e) {
             Log.warn("Failed to load shops.json: " + e.getMessage());
-            return new HashMap<>();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -161,7 +205,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(shopsFile(), gson.toJson(shops), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save shops.json: " + e.getMessage());
+            throw new IllegalStateException("Failed to save shops.json", e);
         }
     }
 
@@ -169,15 +213,16 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public Map<String, IpBanModel> loadIpBans() {
         Path file = ipBansFile();
-        if (!Files.exists(file)) return new HashMap<>();
+        if (Files.notExists(file)) return new HashMap<>();
         try {
             Type type = new TypeToken<Map<String, IpBanModel>>() {}.getType();
             String json = Files.readString(file, StandardCharsets.UTF_8);
             Map<String, IpBanModel> loaded = gson.fromJson(json, type);
-            return loaded != null ? new HashMap<>(loaded) : new HashMap<>();
+            if (loaded == null) throw new IllegalStateException("Null shared dataset");
+            return new HashMap<>(loaded);
         } catch (Exception e) {
             Log.warn("Failed to load ipbans.json: " + e.getMessage());
-            return new HashMap<>();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -186,7 +231,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(ipBansFile(), gson.toJson(bans), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save ipbans.json: " + e.getMessage());
+            throw new IllegalStateException("Failed to save ipbans.json", e);
         }
     }
 
@@ -194,14 +239,15 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public AuctionHouseDataModel loadAuctionHouseData() {
         Path file = auctionHouseFile();
-        if (!Files.exists(file)) return new AuctionHouseDataModel();
+        if (Files.notExists(file)) return new AuctionHouseDataModel();
         try {
             String json = Files.readString(file, StandardCharsets.UTF_8);
             AuctionHouseDataModel loaded = gson.fromJson(json, AuctionHouseDataModel.class);
-            return loaded != null ? loaded : new AuctionHouseDataModel();
+            if (loaded == null) throw new IllegalStateException("Null auction house dataset");
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load auctionhouse.json: " + e.getMessage());
-            return new AuctionHouseDataModel();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -210,7 +256,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(auctionHouseFile(), gson.toJson(data), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save auctionhouse.json: " + e.getMessage());
+            throw new IllegalStateException("Auction checkpoint failed in JsonStorageBackend", e);
         }
     }
 
@@ -218,14 +264,15 @@ public final class JsonStorageBackend implements StorageBackend {
     @Nonnull
     public StaffActivityLogDataModel loadStaffActivityLog() {
         Path file = staffActivityFile();
-        if (!Files.exists(file)) return new StaffActivityLogDataModel();
+        if (Files.notExists(file)) return new StaffActivityLogDataModel();
         try {
             String json = Files.readString(file, StandardCharsets.UTF_8);
             StaffActivityLogDataModel loaded = gson.fromJson(json, StaffActivityLogDataModel.class);
-            return loaded != null ? loaded : new StaffActivityLogDataModel();
+            if (loaded == null) throw new IllegalStateException("Null staff activity dataset");
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load staff_activity.json: " + e.getMessage());
-            return new StaffActivityLogDataModel();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -234,7 +281,7 @@ public final class JsonStorageBackend implements StorageBackend {
         try {
             AtomicFileUtil.writeStringAtomically(staffActivityFile(), gson.toJson(data), StandardCharsets.UTF_8);
         } catch (Exception e) {
-            Log.error("Failed to save staff_activity.json: " + e.getMessage());
+            throw new IllegalStateException("Failed to save staff_activity.json", e);
         }
     }
 

@@ -81,7 +81,7 @@ public final class TphereCommand extends AbstractPlayerCommand {
             float startPitch = (rot != null) ? rot.x() : 0f;
             World targetWorld = targetStore.getExternalData().getWorld();
             String worldName = (targetWorld != null) ? targetWorld.getName() : world.getName();
-            backManager.recordLocation(
+            backManager.recordLocation("teleport",
                     target.getUuid(),
                     worldName,
                     targetTransform.getPosition().x(),

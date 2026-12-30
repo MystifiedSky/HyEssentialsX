@@ -174,7 +174,7 @@ public final class PlayerWarpsUI extends InteractiveCustomUIPage<PlayerWarpsUI.U
         com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
         if (transform != null && transform.getPosition() != null && store.getExternalData().getWorld() != null) {
             com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-            backManager.recordLocation(playerRef.getUuid(), store.getExternalData().getWorld().getName(),
+            backManager.recordLocation("warp",playerRef.getUuid(), store.getExternalData().getWorld().getName(),
                     transform.getPosition().x(), transform.getPosition().y(), transform.getPosition().z(),
                     rot == null ? 0F : rot.y(), rot == null ? 0F : rot.x());
         }

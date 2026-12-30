@@ -115,6 +115,14 @@ public final class EconomyHudManager {
         suppressedPlayers.remove(playerRef.getUuid());
     }
 
+    public void corner(PlayerRef p,String key) {
+        if (!java.util.Set.of("top_left","top_right","bottom_left","bottom_right").contains(key)) return;
+        var data=storage.getPlayerData(p.getUuid());
+        data.preferenceSet("corner",key);
+        setPlayerHidden(p.getUuid(),false);
+        refreshPlayer(p);
+    }
+
     public void setPlayerHidden(@Nonnull UUID uuid, boolean hidden) {
         PlayerDataModel data = storage.getPlayerData(uuid);
         data.setEconomyHudHidden(hidden);
@@ -162,7 +170,7 @@ public final class EconomyHudManager {
                 config.getEconomyHudLabel(),
                 config.getEconomyCurrencySymbol(),
                 economy.formatAmountRaw(balance),
-                config.getEconomyHudAnchor(),
+                storage.getPlayerData(playerRef.getUuid()).preference("corner",config.getEconomyHudAnchor()),
                 config.getEconomyHudOffsetX(),
                 config.getEconomyHudOffsetY(),
                 config.getEconomyHudWidth(),

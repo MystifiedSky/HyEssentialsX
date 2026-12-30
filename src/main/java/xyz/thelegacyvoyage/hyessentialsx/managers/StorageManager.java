@@ -46,6 +46,8 @@ public final class StorageManager {
     private final Gson snapshotGson;
 
     private final ConcurrentHashMap<UUID, PlayerDataModel> playerCache = new ConcurrentHashMap<>();
+    private final Set<String> sharedLoadFailures = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> playerWriteFailures = ConcurrentHashMap.newKeySet();
     private final Set<UUID> playerLoadFailures = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, UUID> nameIndex = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, WarpModel> warps = new ConcurrentHashMap<>();
@@ -87,7 +89,7 @@ public final class StorageManager {
                 Log.info("Storage backend: sqlite (" + config.getSqliteFile(dataFolder) + ")");
                 return backend;
             } catch (Exception e) {
-                Log.warn("SQLite unavailable, falling back to JSON: " + e.getMessage());
+                throw new IllegalStateException("Configured SQLite unavailable; refusing to switch storage. Restore database access and restart.", e);
             }
         }
         if ("mysql".equals(type) || "mariadb".equals(type)) {
@@ -102,7 +104,7 @@ public final class StorageManager {
                 Log.info("Storage backend: mysql (" + config.getMysqlHost() + ":" + config.getMysqlPort() + ")");
                 return mysql;
             } catch (Exception e) {
-                Log.warn("MySQL unavailable, falling back to JSON: " + e.getMessage());
+                throw new IllegalStateException("Configured MySQL unavailable; refusing to switch storage. Restore database access and restart.", e);
             }
         }
         if ("mongodb".equals(type) || "mongo".equals(type)) {
@@ -115,7 +117,7 @@ public final class StorageManager {
                 Log.info("Storage backend: mongodb (" + config.getMongoDatabase() + ")");
                 return mongo;
             } catch (Exception e) {
-                Log.warn("MongoDB unavailable, falling back to JSON: " + e.getMessage());
+                throw new IllegalStateException("Configured MongoDB unavailable; refusing to switch storage. Restore database access and restart.", e);
             }
         }
         if ("json".equals(type)) {
@@ -125,48 +127,123 @@ public final class StorageManager {
                 && !"mariadb".equals(type)
                 && !"mongodb".equals(type)
                 && !"mongo".equals(type)) {
-            Log.warn("Unknown storage type '" + type + "', falling back to JSON.");
+            throw new IllegalStateException("Unknown storage type: " + type + ". Correct storage.type before starting.");
         }
         return new JsonStorageBackend(dataFolder);
     }
 
 
     private void loadAll() {
-        warps.clear();
-        warps.putAll(backend.loadWarps());
-
-        kits.clear();
-        kits.putAll(backend.loadKits());
-
-        shops.clear();
-        shops.putAll(backend.loadShops());
-
-        ipBans.clear();
-        ipBans.putAll(backend.loadIpBans());
-
-        auctionHouseData = backend.loadAuctionHouseData();
-
-        staffActivityLog = backend.loadStaffActivityLog();
-        staffActivityLog.sanitize(MAX_STAFF_ACTIVITY_ENTRIES);
+        loadShared("Warps", backend::loadWarps, value -> { var validated = Map.copyOf(value); warps.clear(); warps.putAll(validated); });
+        loadShared("Kits", backend::loadKits, value -> { var validated = Map.copyOf(value); kits.clear(); kits.putAll(validated); });
+        loadShared("Shops", backend::loadShops, value -> { var validated = Map.copyOf(value); shops.clear(); shops.putAll(validated); });
+        loadShared("IpBans", backend::loadIpBans, value -> { var validated = Map.copyOf(value); ipBans.clear(); ipBans.putAll(validated); });
+        loadShared("AuctionHouseData", backend::loadAuctionHouseData, value -> auctionHouseData = value);
+        loadShared("StaffActivityLog", backend::loadStaffActivityLog, value -> {
+            value.sanitize(MAX_STAFF_ACTIVITY_ENTRIES);
+            staffActivityLog = value;
+        });
 
         rebuildNameIndex();
     }
 
-    public void reloadCaches() {
+    private <T> void loadShared(String dataset, java.util.function.Supplier<T> load,
+                                java.util.function.Consumer<T> install) {
+        try {
+            T value = java.util.Objects.requireNonNull(load.get(), "Null shared dataset");
+            install.accept(value);
+            sharedLoadFailures.remove(dataset);
+        } catch (Exception e) {
+            sharedLoadFailures.add(dataset);
+            Log.error("Preserving last good " + dataset + " data and blocking saves until a successful reload: " + e.getMessage());
+        }
+    }
+
+    public boolean isAuctionStorageAvailable() {
+        return !sharedLoadFailures.contains("AuctionHouseData");
+    }
+
+    public boolean isShopStorageAvailable() {
+        return !sharedLoadFailures.contains("Shops");
+    }
+
+    private void requireSharedWritable(String dataset) {
+        if (sharedLoadFailures.contains(dataset)) {
+            throw new IllegalStateException(dataset + " is unavailable after a failed storage read. Repair storage and reload before changing it.");
+        }
+    }
+
+    private void saveShared(String dataset, Runnable save) {
+        if (!sharedLoadFailures.contains(dataset)) {
+            try {
+                save.run();
+            } catch (RuntimeException failure) {
+                sharedLoadFailures.add(dataset);
+                Log.error("Failed to save "+dataset+"; further changes blocked until reload",failure);
+            }
+        }
+    }
+
+    /** Loads the account and reports whether persistent data was read successfully. */
+    public boolean isPlayerDataAvailable(@Nonnull UUID uuid) {
+        getPlayerData(uuid);
+        return !playerLoadFailures.contains(uuid) && !playerWriteFailures.contains(uuid);
+    }
+
+    /** Detached read for reports; offline records are never added to the mutable cache. */
+    @Nullable
+    public PlayerDataModel getPlayerDataSnapshot(@Nonnull UUID uuid) {
+        PlayerDataModel cached = playerCache.get(uuid);
+        if (cached != null) {
+            return playerLoadFailures.contains(uuid) ? null : snapshotPlayerData(cached);
+        }
+        PlayerDataModel loaded = backend.loadPlayerData(uuid);
+        return loaded == null ? null : snapshotPlayerData(loaded);
+    }
+
+    public synchronized void reloadCaches() {
         flush();
-        playerCache.clear();
+        for (UUID id : Set.copyOf(playerWriteFailures)) savePlayerData(id);
+        flush();
+        // Keep active command deliveries attached to their original records until settlement.
+        playerCache.entrySet().removeIf(entry ->
+                !playerWriteFailures.contains(entry.getKey()) && entry.getValue().getRewardProgress().values().stream().noneMatch(step -> step < 0));
+        playerLoadFailures.clear();
         loadAll();
     }
 
     private void rebuildNameIndex() {
-        nameIndex.clear();
-        Set<UUID> ids = backend.listPlayerIds();
-        for (UUID id : ids) {
-            PlayerDataModel data = sanitizePlayerData(backend.loadPlayerData(id));
-            if (data != null && data.getLastKnownName() != null) {
-                nameIndex.put(data.getLastKnownName().toLowerCase(Locale.ROOT), id);
-            }
+        Map<String, UUID> rebuilt = new java.util.HashMap<>();
+        try {
+            forEachPlayerDataSnapshot((id, data) -> {
+                String name = data.getLastKnownName();
+                if (name != null) rebuilt.put(name.toLowerCase(Locale.ROOT), id);
+            });
+            nameIndex.clear();
+            nameIndex.putAll(rebuilt);
+        } catch (RuntimeException failure) {
+            Log.warn("Preserving player name index after failed scan: " + failure.getMessage());
         }
+    }
+
+    /** One backend scan with cached accounts taking precedence, without caching offline records. */
+    public void forEachPlayerDataSnapshot(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+        Map<UUID, PlayerDataModel> cached = new java.util.HashMap<>(playerCache);
+        backend.forEachPlayerData((id, data) -> {
+            if (!cached.containsKey(id) && !playerLoadFailures.contains(id)) {
+                PlayerDataModel snapshot;
+                try {
+                    snapshot = snapshotPlayerData(data);
+                } catch (RuntimeException invalid) {
+                    Log.warn("Skipping invalid report record for " + id + ": " + invalid.getMessage());
+                    return;
+                }
+                consumer.accept(id, snapshot);
+            }
+        });
+        cached.forEach((id, data) -> {
+            if (!playerLoadFailures.contains(id)) consumer.accept(id, snapshotPlayerData(data));
+        });
     }
 
     @Nonnull
@@ -180,22 +257,80 @@ public final class StorageManager {
         savePlayerDataAsync(uuid, data);
     }
 
-    public void savePlayerDataAsync(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
+    /** Serialize durable account changes behind any older queued snapshots. */
+    synchronized boolean commitPlayers(Map<UUID, PlayerDataModel> players) {
+        try {
+            Map<UUID, PlayerDataModel> snapshots = new java.util.LinkedHashMap<>();
+            for (var entry : players.entrySet()) {
+                UUID id = entry.getKey();
+                if (playerLoadFailures.contains(id) || playerCache.get(id) != entry.getValue()) return false;
+                snapshots.put(id, snapshotPlayerData(entry.getValue()));
+            }
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    backend.commitAccounts(snapshots);
+                    playerWriteFailures.removeAll(snapshots.keySet());
+                } catch (Exception failure) {
+                    throw new java.util.concurrent.CompletionException(failure);
+                }
+            }, ioPool).join();
+            return true;
+        } catch (RuntimeException failure) {
+            Log.error("Could not commit player changes", failure);
+            return false;
+        }
+    }
+
+    public synchronized void savePlayerDataAsync(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
         if (playerLoadFailures.contains(uuid)) {
             Log.warn("Skipping save for " + uuid + " because player data failed to load. Fix or remove the stored record, then reload.");
             return;
         }
+        PlayerDataModel current = playerCache.get(uuid);
+        if (current != null && current != data) {
+            Log.warn("Ignoring stale player snapshot for " + uuid);
+            return;
+        }
         PlayerDataModel snapshot = snapshotPlayerData(data);
-        submitIoTask(() -> backend.savePlayerData(uuid, snapshot));
+        submitIoTask(() -> persistPlayer(uuid, snapshot));
     }
 
-    public void unloadPlayer(@Nonnull UUID uuid) {
+    private void persistPlayer(UUID uuid, PlayerDataModel snapshot) {
+        try {
+            backend.savePlayerData(uuid, snapshot);
+            playerWriteFailures.remove(uuid);
+        } catch (RuntimeException failed) {
+            playerWriteFailures.add(uuid);
+            Log.error("Failed to save " + uuid + ". Retaining cached data for retry.", failed);
+        }
+    }
+
+    @Nullable
+    public Path snapshotSqlite(Path folder, Path destination) throws Exception {
+        if (!(backend instanceof SqliteStorageBackend sqlite)) return null;
+        if (!sqlite.database().startsWith(folder.toAbsolutePath().normalize())) return null;
+        sqlite.snapshot(destination);
+        return sqlite.database();
+    }
+
+    public void requireMigrationStorage() {
+        flush();
+        requireSharedWritable("Warps");
+        requireSharedWritable("Kits");
+        if (!playerWriteFailures.isEmpty()) throw new IllegalStateException("Player saves are pending recovery");
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("Migration interrupted");
+    }
+
+    public synchronized void unloadPlayer(@Nonnull UUID uuid) {
         PlayerDataModel data = playerCache.get(uuid);
         if (data != null) {
             savePlayerDataAsync(uuid, data);
             flush();
         }
-        playerCache.remove(uuid);
+        if (data != null && !playerWriteFailures.contains(uuid)
+                && data.getRewardProgress().values().stream().noneMatch(step -> step < 0)) {
+            playerCache.remove(uuid,data);
+        }
     }
 
     public void updatePlayerName(@Nonnull UUID uuid, @Nonnull String name) {
@@ -229,11 +364,13 @@ public final class StorageManager {
     }
 
     public void setWarp(@Nonnull String name, @Nonnull WarpModel warp) {
+        requireSharedWritable("Warps");
         warps.put(name.toLowerCase(Locale.ROOT), warp);
         saveWarpsAsync();
     }
 
     public boolean deleteWarp(@Nonnull String name) {
+        requireSharedWritable("Warps");
         WarpModel removed = warps.remove(name.toLowerCase(Locale.ROOT));
         if (removed != null) {
             saveWarpsAsync();
@@ -244,7 +381,7 @@ public final class StorageManager {
 
     private void saveWarpsAsync() {
         Map<String, WarpModel> snapshot = Map.copyOf(warps);
-        submitIoTask(() -> backend.saveWarps(snapshot));
+        submitIoTask(() -> saveShared("Warps", () -> backend.saveWarps(snapshot)));
     }
 
     @Nonnull
@@ -258,11 +395,13 @@ public final class StorageManager {
     }
 
     public void setKit(@Nonnull String name, @Nonnull KitModel kit) {
+        requireSharedWritable("Kits");
         kits.put(name.toLowerCase(Locale.ROOT), kit);
         saveKitsAsync();
     }
 
     public boolean deleteKit(@Nonnull String name) {
+        requireSharedWritable("Kits");
         KitModel removed = kits.remove(name.toLowerCase(Locale.ROOT));
         if (removed != null) {
             saveKitsAsync();
@@ -273,7 +412,7 @@ public final class StorageManager {
 
     private void saveKitsAsync() {
         Map<String, KitModel> snapshot = Map.copyOf(kits);
-        submitIoTask(() -> backend.saveKits(snapshot));
+        submitIoTask(() -> saveShared("Kits", () -> backend.saveKits(snapshot)));
     }
 
     @Nonnull
@@ -287,11 +426,13 @@ public final class StorageManager {
     }
 
     public void setShop(@Nonnull String name, @Nonnull ShopModel shop) {
+        requireSharedWritable("Shops");
         shops.put(name.toLowerCase(Locale.ROOT), shop);
         saveShopsAsync();
     }
 
     public boolean renameShop(@Nonnull String oldName, @Nonnull String newName, @Nonnull ShopModel shop) {
+        requireSharedWritable("Shops");
         String oldKey = oldName.toLowerCase(Locale.ROOT);
         String newKey = newName.toLowerCase(Locale.ROOT);
         if (!oldKey.equals(newKey) && shops.containsKey(newKey)) {
@@ -304,6 +445,7 @@ public final class StorageManager {
     }
 
     public boolean deleteShop(@Nonnull String name) {
+        requireSharedWritable("Shops");
         ShopModel removed = shops.remove(name.toLowerCase(Locale.ROOT));
         if (removed != null) {
             saveShopsAsync();
@@ -314,7 +456,7 @@ public final class StorageManager {
 
     private void saveShopsAsync() {
         Map<String, ShopModel> snapshot = Map.copyOf(shops);
-        submitIoTask(() -> backend.saveShops(snapshot));
+        submitIoTask(() -> saveShared("Shops", () -> backend.saveShops(snapshot)));
     }
 
     @Nonnull
@@ -328,11 +470,13 @@ public final class StorageManager {
     }
 
     public void setIpBan(@Nonnull String ip, @Nonnull IpBanModel ban) {
+        requireSharedWritable("IpBans");
         ipBans.put(ip, ban);
         saveIpBansAsync();
     }
 
     public boolean removeIpBan(@Nonnull String ip) {
+        requireSharedWritable("IpBans");
         IpBanModel removed = ipBans.remove(ip);
         if (removed != null) {
             saveIpBansAsync();
@@ -343,7 +487,7 @@ public final class StorageManager {
 
     private void saveIpBansAsync() {
         Map<String, IpBanModel> snapshot = Map.copyOf(ipBans);
-        submitIoTask(() -> backend.saveIpBans(snapshot));
+        submitIoTask(() -> saveShared("IpBans", () -> backend.saveIpBans(snapshot)));
     }
 
     @Nonnull
@@ -352,11 +496,29 @@ public final class StorageManager {
         return snapshot != null ? snapshot : new AuctionHouseDataModel();
     }
 
+    synchronized boolean commitAuctions(AuctionHouseDataModel data) {
+        try {
+            requireSharedWritable("AuctionHouseData");
+            var snapshot=snapshotGson.fromJson(snapshotGson.toJson(data),AuctionHouseDataModel.class);
+            java.util.concurrent.CompletableFuture.runAsync(()->{
+                requireSharedWritable("AuctionHouseData");
+                backend.saveAuctionHouseData(snapshot);
+            },ioPool).join();
+            auctionHouseData=snapshot;
+            return true;
+        } catch (RuntimeException failure) {
+            sharedLoadFailures.add("AuctionHouseData");
+            Log.error("Auction checkpoint failed. Repair storage and reload before trading.",failure);
+            return false;
+        }
+    }
+
     public synchronized void saveAuctionHouseData(@Nonnull AuctionHouseDataModel data) {
+        requireSharedWritable("AuctionHouseData");
         AuctionHouseDataModel snapshot = snapshotGson.fromJson(snapshotGson.toJson(data), AuctionHouseDataModel.class);
         auctionHouseData = snapshot != null ? snapshot : new AuctionHouseDataModel();
         AuctionHouseDataModel asyncSnapshot = getAuctionHouseData();
-        submitIoTask(() -> backend.saveAuctionHouseData(asyncSnapshot));
+        submitIoTask(() -> saveShared("AuctionHouseData", () -> backend.saveAuctionHouseData(asyncSnapshot)));
     }
 
     @Nonnull
@@ -370,10 +532,11 @@ public final class StorageManager {
     }
 
     public synchronized void addStaffActivity(@Nonnull StaffActivityEntryModel entry) {
+        requireSharedWritable("StaffActivityLog");
         staffActivityLog.getEntries().add(entry);
         staffActivityLog.sanitize(MAX_STAFF_ACTIVITY_ENTRIES);
         StaffActivityLogDataModel snapshot = getStaffActivityLog();
-        submitIoTask(() -> backend.saveStaffActivityLog(snapshot));
+        submitIoTask(() -> saveShared("StaffActivityLog", () -> backend.saveStaffActivityLog(snapshot)));
     }
 
     @Nonnull
@@ -463,10 +626,11 @@ public final class StorageManager {
     }
 
     public synchronized void saveWarningEscalationRules(@Nonnull java.util.List<WarningEscalationRuleModel> rules) {
+        requireSharedWritable("StaffActivityLog");
         staffActivityLog.setWarningEscalationRules(new java.util.ArrayList<>(rules));
         staffActivityLog.sanitize(MAX_STAFF_ACTIVITY_ENTRIES);
         StaffActivityLogDataModel snapshot = getStaffActivityLog();
-        submitIoTask(() -> backend.saveStaffActivityLog(snapshot));
+        submitIoTask(() -> saveShared("StaffActivityLog", () -> backend.saveStaffActivityLog(snapshot)));
     }
 
     public synchronized void setWarningEscalationRule(@Nonnull WarningEscalationRuleModel rule) {
@@ -578,18 +742,18 @@ public final class StorageManager {
     public void shutdown() {
         try {
             flush();
-            backend.saveWarps(Map.copyOf(warps));
-            backend.saveKits(Map.copyOf(kits));
-            backend.saveShops(Map.copyOf(shops));
-            backend.saveIpBans(Map.copyOf(ipBans));
-            backend.saveAuctionHouseData(getAuctionHouseData());
-            backend.saveStaffActivityLog(getStaffActivityLog());
+            saveShared("Warps", () -> backend.saveWarps(Map.copyOf(warps)));
+            saveShared("Kits", () -> backend.saveKits(Map.copyOf(kits)));
+            saveShared("Shops", () -> backend.saveShops(Map.copyOf(shops)));
+            saveShared("IpBans", () -> backend.saveIpBans(Map.copyOf(ipBans)));
+            saveShared("AuctionHouseData", () -> backend.saveAuctionHouseData(getAuctionHouseData()));
+            saveShared("StaffActivityLog", () -> backend.saveStaffActivityLog(getStaffActivityLog()));
             for (Map.Entry<UUID, PlayerDataModel> entry : playerCache.entrySet()) {
                 if (playerLoadFailures.contains(entry.getKey())) {
                     Log.warn("Skipping shutdown save for " + entry.getKey() + " because player data failed to load.");
                     continue;
                 }
-                backend.savePlayerData(entry.getKey(), snapshotPlayerData(entry.getValue()));
+                persistPlayer(entry.getKey(), snapshotPlayerData(entry.getValue()));
             }
         } catch (Exception e) {
             Log.error("Failed to flush storage on shutdown: " + e.getMessage());

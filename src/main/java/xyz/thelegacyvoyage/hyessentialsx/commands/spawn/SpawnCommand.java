@@ -52,6 +52,7 @@ public final class SpawnCommand extends AbstractPlayerCommand {
         this.setPermissionGroups();
         this.addUsageVariant(new SpawnOtherCommand());
         this.addSubCommand(new SpawnAllCommand());
+        addSubCommand(new WorldSpawn());
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
 
@@ -167,18 +168,13 @@ public final class SpawnCommand extends AbstractPlayerCommand {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.SPAWN),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToSpawn(buffer, ref, finalSpawn);
-                        if (err != null) {
-                            Messages.sendPrefixed(playerRef, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        if (!cooldowns.travel(playerRef, CooldownKeys.SPAWN, () -> TeleportationUtil.teleportToSpawn(buffer, ref, finalSpawn))) return;
+                        backManager.recordLocation("spawn",
                                 playerRef.getUuid(),
                                 world.getName(),
                                 finalStartPos.x(), finalStartPos.y(), finalStartPos.z(),
                                 finalStartYaw, finalStartPitch
                         );
-                        cooldowns.apply(playerRef, CooldownKeys.SPAWN);
                         Messages.sendPrefixedKey(playerRef, "teleport.success.spawn", Map.of());
                     }
             );
@@ -186,23 +182,12 @@ public final class SpawnCommand extends AbstractPlayerCommand {
             return;
         }
 
-        if (startPos != null) {
-            backManager.recordLocation(
-                    playerRef.getUuid(),
-                    world.getName(),
-                    startPos.x(), startPos.y(), startPos.z(),
-                    startYaw, startPitch
-            );
-        }
+        Runnable recordOrigin = backManager.capture("spawn", playerRef, world.getName());
 
         tpManager.cancel(playerRef.getUuid(), null);
-        String err = TeleportationUtil.teleportToSpawn(store, ref, spawn);
-        if (err != null) {
-            Messages.err(context, err);
-            return;
-        }
+        if (!cooldowns.travel(playerRef, CooldownKeys.SPAWN, () -> TeleportationUtil.teleportToSpawn(store, ref, spawn))) return;
 
-        cooldowns.apply(playerRef, CooldownKeys.SPAWN);
+        recordOrigin.run();
         Messages.okKey(context, "teleport.success.spawn", Map.of());
     }
 
@@ -283,18 +268,13 @@ public final class SpawnCommand extends AbstractPlayerCommand {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.SPAWN),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToSpawn(buffer, targetRef, finalSpawn);
-                        if (err != null) {
-                            Messages.sendPrefixed(target, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        if (!cooldowns.travel(target, CooldownKeys.SPAWN, () -> TeleportationUtil.teleportToSpawn(buffer, targetRef, finalSpawn))) return;
+                        backManager.recordLocation("spawn",
                                 target.getUuid(),
                                 targetWorld.getName(),
                                 finalStartPos.x(), finalStartPos.y(), finalStartPos.z(),
                                 finalStartYaw, finalStartPitch
                         );
-                        cooldowns.apply(target, CooldownKeys.SPAWN);
                         Messages.sendPrefixedKey(target, "teleport.success.spawn", Map.of());
                     }
             );
@@ -302,25 +282,12 @@ public final class SpawnCommand extends AbstractPlayerCommand {
             return SpawnResult.QUEUED;
         }
 
-        if (startPos != null) {
-            backManager.recordLocation(
-                    target.getUuid(),
-                    targetWorld.getName(),
-                    startPos.x(), startPos.y(), startPos.z(),
-                    startYaw, startPitch
-            );
-        }
+        Runnable recordOrigin = backManager.capture("spawn", target, targetWorld.getName());
 
         tpManager.cancel(target.getUuid(), null);
-        String err = TeleportationUtil.teleportToSpawn(targetStore, targetRef, spawn);
-        if (err != null) {
-            if (notifySender) {
-                Messages.err(context, err);
-            }
-            return SpawnResult.FAILED;
-        }
+        if (!cooldowns.travel(target, CooldownKeys.SPAWN, () -> TeleportationUtil.teleportToSpawn(targetStore, targetRef, spawn))) return SpawnResult.FAILED;
 
-        cooldowns.apply(target, CooldownKeys.SPAWN);
+        recordOrigin.run();
         Messages.sendPrefixedKey(target, "teleport.success.spawn", Map.of());
         return SpawnResult.IMMEDIATE;
     }
@@ -348,7 +315,34 @@ public final class SpawnCommand extends AbstractPlayerCommand {
         FAILED
     }
 
-    private final class SpawnOtherCommand extends AbstractPlayerCommand {
+    private final class WorldSpawn extends AbstractPlayerCommand {
+        private final RequiredArg<String> worldName;
+        WorldSpawn() {
+            super("world","List or use a world spawn");
+            requireNoPermission();
+            worldName=withRequiredArg("world","World name or list",ArgTypes.STRING);
+        }
+        protected void execute(CommandContext ctx, Store<EntityStore> store,Ref<EntityStore> ref,PlayerRef p,World world) {
+            var requested=ctx.get(worldName);
+            if (!configManager.isSpawnEnabled() || !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),PERMISSION_NODE)) {
+                Messages.noPerm(ctx,"/spawn"); return;
+            }
+            var routes=configManager.getWorldSpawnRoutes().keySet().stream()
+                .filter(w -> xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),
+                    "hyessentialsx.spawn.world."+w.toLowerCase(java.util.Locale.ROOT))).toList();
+            if (requested.equalsIgnoreCase("list")) {
+                Messages.sendKey(ctx,"community.setting",Map.of("key","/spawn world","value",String.join(", ",routes))); return;
+            }
+            if (routes.stream().noneMatch(requested::equalsIgnoreCase)) { Messages.noPerm(ctx,"/spawn world"); return; }
+            var destination=Universe.get().getWorlds().values().stream().filter(w->requested.equalsIgnoreCase(w.getName())).findFirst().orElse(null);
+            if (destination==null) { Messages.errKey(ctx,"error.world_not_loaded",Map.of()); return; }
+            spawnManager.getSpawnForRouteSourceAsync(destination,p,"world").thenAcceptAsync(point -> {
+                if (ref.isValid() && p.getReference()==ref) spawnSelfResolved(ctx,store,ref,p,world,point);
+            },world);
+        }
+    }
+
+    private final class SpawnOtherCommand extends com.hypixel.hytale.server.core.command.system.basecommands.CommandBase {
 
         private final RequiredArg<PlayerRef> targetArg;
 
@@ -363,14 +357,24 @@ public final class SpawnCommand extends AbstractPlayerCommand {
         }
 
         @Override
-        protected void execute(
-                @Nonnull CommandContext context,
-                @Nonnull Store<EntityStore> store,
-                @Nonnull Ref<EntityStore> ref,
-                @Nonnull PlayerRef playerRef,
-                @Nonnull World world
-        ) {
-            spawnTarget(context, store, ref, playerRef, world, context.get(targetArg));
+        protected void executeSync(CommandContext ctx) {
+            var p=ctx.get(targetArg);
+            var actor=xyz.thelegacyvoyage.hyessentialsx.util.CommandSenderUtil.resolvePlayer(ctx);
+            if (!configManager.isSpawnEnabled() || !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),PERMISSION_NODE)
+                    || ((actor==null || p==null || !p.getUuid().equals(actor.getUuid()))
+                    && !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),OTHER_PERMISSION))) {
+                Messages.noPerm(ctx,"/spawn <player>"); return;
+            }
+            var world=p==null || p.getWorldUuid()==null?null:Universe.get().getWorld(p.getWorldUuid());
+            if (world==null) { Messages.errKey(ctx,"player.not_found",Map.of()); return; }
+            world.execute(()-> {
+                var ref=p.getReference();
+                if (ref==null || !ref.isValid() || ref.getStore()!=world.getEntityStore().getStore()) return;
+                if (actor!=null && p.getUuid().equals(actor.getUuid())) spawnSelf(ctx,ref.getStore(),ref,p,world);
+                else spawnOther(ctx,p,world,true).thenAccept(result->{
+                    if (result!=SpawnResult.FAILED) Messages.okKey(ctx,result==SpawnResult.QUEUED?"spawn.other.warmup":"spawn.other.success",Map.of("player",p.getUsername()));
+                });
+            });
         }
     }
 

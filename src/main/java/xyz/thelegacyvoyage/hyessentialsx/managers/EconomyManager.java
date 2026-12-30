@@ -76,6 +76,19 @@ public final class EconomyManager {
         return formatCompact(amount);
     }
 
+    public boolean isAvailable(@Nonnull UUID uuid) {
+        return storage.isPlayerDataAvailable(uuid);
+    }
+
+    public long readBalance(@Nonnull PlayerDataModel data) {
+        Integer scale = data.getBalanceScale();
+        return rescale(Math.max(0, data.getBalance()), scale == null ? 0 : Math.max(0, scale), getDecimalPlaces());
+    }
+
+    public boolean canCredit(@Nonnull UUID uuid, long amount) {
+        return amount >= 0 && isAvailable(uuid) && getBalance(uuid) <= Long.MAX_VALUE - amount;
+    }
+
     public long getBalance(@Nonnull UUID uuid) {
         PlayerDataModel data = storage.getPlayerData(uuid);
         synchronized (data) {
@@ -92,6 +105,7 @@ public final class EconomyManager {
     }
 
     public long setBalance(@Nonnull UUID uuid, long amount) {
+        if (!isAvailable(uuid)) return 0L;
         PlayerDataModel data = storage.getPlayerData(uuid);
         synchronized (data) {
             normalizeBalanceScale(uuid, data);
@@ -104,27 +118,103 @@ public final class EconomyManager {
     }
 
     public long deposit(@Nonnull UUID uuid, long amount) {
-        if (amount <= 0L) {
+        PlayerDataModel data = storage.getPlayerData(uuid);
+        synchronized (data) {
+            tryDeposit(uuid, amount);
             return getBalance(uuid);
         }
+    }
+
+    public boolean tryDeposit(@Nonnull UUID uuid, long amount) {
+        if (amount <= 0 || !isAvailable(uuid)) return false;
         PlayerDataModel data = storage.getPlayerData(uuid);
         synchronized (data) {
             normalizeBalanceScale(uuid, data);
             long balance = Math.max(0L, data.getBalance());
-            long updated;
-            try {
-                updated = Math.addExact(balance, amount);
-            } catch (ArithmeticException overflow) {
-                updated = Long.MAX_VALUE;
-            }
-            data.setBalance(updated);
-            data.setBalanceScale(getDecimalPlaces());
+            if (balance > Long.MAX_VALUE - amount) return false;
+            data.setBalance(balance + amount);
             storage.savePlayerDataAsync(uuid, data);
-            return updated;
+            return true;
+        }
+    }
+
+    public boolean transfer(@Nonnull UUID from, @Nonnull UUID to, long amount) {
+        return transfer(from, to, amount, 0L);
+    }
+
+    private EconomyAuditManager audit;
+    public void audit(EconomyAuditManager audit) { this.audit=audit; }
+    public void flow(UUID id,String source,long amount) {
+        if (audit!=null && amount>0) audit.log(source,"system",id.toString(),amount,getBalance(id),null);
+    }
+
+    public void recordShop(UUID id,String shop,boolean sale,long amount) {
+        flow(id,sale?"CREATE_SHOP":"REMOVE_SHOP",amount);
+        var data=storage.getPlayerData(id);
+        synchronized(data) {
+            data.receipt(new PlayerDataModel.Receipt(UUID.randomUUID().toString(),System.currentTimeMillis(),
+                  sale?"shop sale":"shop purchase",shop,amount,0));
+            storage.savePlayerDataAsync(id,data);
+        }
+    }
+
+    public boolean transfer(@Nonnull UUID from, @Nonnull UUID to, long amount, long fee) {
+        return transfer(from,to,amount,fee,null);
+    }
+
+    boolean transfer(UUID from,UUID to,long amount,long fee,xyz.thelegacyvoyage.hyessentialsx.models.AuctionListingModel listing) {
+        return settle(from,to,amount,fee,listing,null);
+    }
+
+    public boolean linkedTrade(UUID from,UUID to,long amount,String operation) {
+        if (operation==null || operation.isBlank()) return false;
+        return settle(from,to,amount,0,null,operation);
+    }
+
+    private boolean settle(UUID from,UUID to,long amount,long fee,
+            xyz.thelegacyvoyage.hyessentialsx.models.AuctionListingModel listing,String operation) {
+        boolean auction=listing!=null;
+        if (from.equals(to) || amount <= 0 || fee < 0 || !isAvailable(from) || !isAvailable(to)) return false;
+        PlayerDataModel sender = storage.getPlayerData(from);
+        PlayerDataModel recipient = storage.getPlayerData(to);
+        // Opposite-direction transfers acquire the same two locks in the same order.
+        boolean senderFirst = from.compareTo(to) < 0;
+        synchronized (senderFirst ? sender : recipient) {
+            synchronized (senderFirst ? recipient : sender) {
+                synchronized (storage) {
+                    normalizeBalanceScale(from, sender);
+                    normalizeBalanceScale(to, recipient);
+                    long debit = sender.getBalance();
+                    long credit = recipient.getBalance();
+                    if (debit < amount || debit - amount < fee || credit < 0 || credit > Long.MAX_VALUE - amount) {
+                        return false;
+                    }
+                    var oldSender=sender.receipts();
+                    var oldRecipient=recipient.receipts();
+                    if (auction && (sender.purchases().size()>=100 || sender.purchases().containsKey(listing.getId()))) return false;
+                    if (operation!=null && (oldSender.stream().anyMatch(r->operation.equals(r.id())) ||
+                            oldRecipient.stream().anyMatch(r->operation.equals(r.id())))) return false;
+                    String receipt=auction?listing.getId():operation!=null?operation:UUID.randomUUID().toString();
+                    if (auction) sender.purchases().put(receipt,listing);
+                    long now=System.currentTimeMillis();
+                    sender.receipt(new PlayerDataModel.Receipt(receipt,now,auction?"auction purchase":operation==null?"paid":"shop purchase",to.toString(),amount,fee));
+                    recipient.receipt(new PlayerDataModel.Receipt(receipt,now,auction?"auction payout":operation==null?"received":"shop sale",from.toString(),amount,0));
+                    sender.setBalance(debit - amount - fee);
+                    recipient.setBalance(credit + amount);
+                    if (storage.commitPlayers(java.util.Map.of(from, sender, to, recipient))) return true;
+                    if (auction) sender.purchases().remove(receipt);
+                    sender.restoreReceipts(oldSender);
+                    recipient.restoreReceipts(oldRecipient);
+                    sender.setBalance(debit);
+                    recipient.setBalance(credit);
+                    return false;
+                }
+            }
         }
     }
 
     public boolean withdraw(@Nonnull UUID uuid, long amount) {
+        if (!isAvailable(uuid)) return false;
         if (amount <= 0L) {
             return false;
         }
@@ -143,7 +233,7 @@ public final class EconomyManager {
     }
 
     public void ensureStartingBalance(@Nonnull UUID uuid) {
-        if (!isEnabled()) {
+        if (!isEnabled() || !isAvailable(uuid)) {
             return;
         }
         long starting = getStartingBalance();
@@ -171,7 +261,7 @@ public final class EconomyManager {
                 .replace(",", "")
                 .replace(getCurrencySymbol(), "")
                 .trim();
-        if (normalized.isEmpty()) {
+        if (normalized.isEmpty() || normalized.length() > 64 || normalized.indexOf('e') >= 0 || normalized.indexOf('E') >= 0) {
             return -1L;
         }
         try {

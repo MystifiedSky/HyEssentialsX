@@ -98,22 +98,21 @@ public final class BalanceTopCommand extends AbstractPlayerCommand {
 
     private void renderTop(@Nonnull CommandContext context, int requestedLimit) {
         List<BalanceEntry> entries = new ArrayList<>();
-        for (UUID uuid : storage.listPlayerIds()) {
+        storage.forEachPlayerDataSnapshot((uuid, data) -> {
             if (isExempt(uuid)) {
-                continue;
+                return;
             }
             PlayerRef online = Universe.get().getPlayer(uuid);
             String name = online != null ? online.getUsername() : null;
-            PlayerDataModel data = storage.getPlayerData(uuid);
             if (name == null || name.isBlank()) {
                 name = data.getLastKnownName();
             }
             if (name == null || name.isBlank()) {
                 name = uuid.toString();
             }
-            long balance = economy.getBalance(uuid);
+            long balance = economy.readBalance(data);
             entries.add(new BalanceEntry(name, balance));
-        }
+        });
 
         if (entries.isEmpty()) {
             context.sendMessage(Messages.m(Messages.tr(null, "economy.baltop.none", Map.of())));

@@ -67,19 +67,7 @@ public final class ShopContainerUtil {
 
     public static boolean hasItems(@Nonnull List<ItemContainer> containers,
                                    @Nonnull List<ShopItemModel> items) {
-        if (items.isEmpty()) return true;
-        CombinedItemContainer combined = combine(containers);
-        if (combined == null) return false;
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String id = item.getItemId();
-            int qty = item.getQuantity();
-            if (id == null || id.isBlank() || qty <= 0) continue;
-            if (countItem(combined, id) < qty) {
-                return false;
-            }
-        }
-        return true;
+        return InventoryTransaction.has(combine(containers), items);
     }
 
     public static boolean canAddItems(@Nonnull List<ItemContainer> containers,
@@ -117,40 +105,7 @@ public final class ShopContainerUtil {
 
     public static boolean removeItemsById(@Nonnull List<ItemContainer> containers,
                                           @Nonnull List<ShopItemModel> items) {
-        if (items.isEmpty()) return true;
-        if (!hasItems(containers, items)) return false;
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String itemId = item.getItemId();
-            int remaining = item.getQuantity();
-            if (itemId == null || itemId.isBlank() || remaining <= 0) continue;
-
-            for (ItemContainer container : containers) {
-                if (container == null) continue;
-                short cap = container.getCapacity();
-                for (short slot = 0; slot < cap && remaining > 0; slot++) {
-                    ItemStack stack = container.getItemStack(slot);
-                    if (stack == null || stack.isEmpty()) continue;
-                    if (!itemId.equals(stack.getItemId())) continue;
-
-                    int removeAmount = Math.min(remaining, Math.max(0, stack.getQuantity()));
-                    if (removeAmount <= 0) continue;
-                    int newQty = stack.getQuantity() - removeAmount;
-                    if (newQty <= 0) {
-                        setSlotEmpty(container, slot);
-                    } else {
-                        container.setItemStackForSlot(slot, cloneWithQuantity(stack, newQty));
-                    }
-                    remaining -= removeAmount;
-                }
-                if (remaining <= 0) break;
-            }
-
-            if (remaining > 0) {
-                return false;
-            }
-        }
-        return true;
+        return InventoryTransaction.remove(combine(containers), items);
     }
 
     public static int countItem(@Nonnull List<ItemContainer> containers, @Nonnull String itemId) {
@@ -260,7 +215,7 @@ public final class ShopContainerUtil {
     }
 
     @Nullable
-    private static CombinedItemContainer combine(@Nonnull List<ItemContainer> containers) {
+    public static CombinedItemContainer combine(@Nonnull List<ItemContainer> containers) {
         if (containers.isEmpty()) return null;
         return new CombinedItemContainer(containers.toArray(new ItemContainer[0]));
     }

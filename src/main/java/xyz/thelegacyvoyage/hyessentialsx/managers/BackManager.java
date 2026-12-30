@@ -2,110 +2,78 @@ package xyz.thelegacyvoyage.hyessentialsx.managers;
 
 import xyz.thelegacyvoyage.hyessentialsx.models.BackPointModel;
 import xyz.thelegacyvoyage.hyessentialsx.models.PlayerDataModel;
-import xyz.thelegacyvoyage.hyessentialsx.managers.StorageManager;
-
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.*;
 
-/**
- * Stores a player's last "return point" (usually death location) for /back.
- * In-memory only (not persisted).
- */
 public final class BackManager {
-
-    private final ConcurrentHashMap<UUID, BackPoint> backPoints = new ConcurrentHashMap<>();
     private final StorageManager storage;
+    public BackManager(StorageManager storage) { this.storage = storage; }
 
-    public BackManager(@Nonnull StorageManager storage) {
-        this.storage = storage;
+    /** Snapshot the origin now and publish it only after the move was accepted. */
+    public Runnable capture(String cause, com.hypixel.hytale.server.core.universe.PlayerRef player, String world) {
+        var transform = player.getTransform();
+        if (world == null || transform == null || transform.getPosition() == null) return () -> {};
+        var pos = new org.joml.Vector3d(transform.getPosition());
+        var rotation = transform.getRotation();
+        float yaw = rotation == null ? 0 : rotation.y();
+        float pitch = rotation == null ? 0 : rotation.x();
+        UUID id = player.getUuid();
+        return () -> recordLocation(cause, id, world, pos.x(), pos.y(), pos.z(), yaw, pitch);
     }
 
-    public void recordLocation(@Nonnull UUID playerId,
-                               @Nonnull String worldName,
-                               double x, double y, double z,
-                               float yaw, float pitch) {
-        if (!isFiniteLocation(x, y, z, yaw, pitch)) {
-            return;
+    public synchronized void recordLocation(String cause, UUID id, String world, double x, double y, double z, float yaw, float pitch) {
+        if (!isFiniteLocation(x,y,z,yaw,pitch)) return;
+        var point = new BackPointModel(world,x,y,z,yaw,pitch,System.currentTimeMillis());
+        point.setCause(cause);
+        var data = storage.getPlayerData(id);
+        data.setBackHistory(push(data.getBackHistory(), point));
+        storage.savePlayerDataAsync(id, data);
+    }
+
+    static List<BackPointModel> push(List<BackPointModel> previous, BackPointModel point) {
+        var items = new ArrayList<>(previous);
+        items.addFirst(point);
+        while (items.size() > 20) {
+            int last = items.size()-1;
+            if ("death".equals(items.get(last).getCause()) &&
+                    items.subList(0,last).stream().noneMatch(p -> "death".equals(p.getCause()))) last--;
+            items.remove(last);
         }
-        BackPoint point = new BackPoint(worldName, x, y, z, yaw, pitch, System.currentTimeMillis());
-        backPoints.put(playerId, point);
-        persist(playerId, point);
+        return items;
     }
 
-    public void recordDeath(@Nonnull UUID playerId,
-                            @Nonnull String worldName,
-                            double x, double y, double z,
-                            float yaw, float pitch) {
-        recordLocation(playerId, worldName, x, y, z, yaw, pitch);
+    public void recordDeath(UUID id, String world, double x,double y,double z,float yaw,float pitch) {
+        recordLocation("death",id,world,x,y,z,yaw,pitch);
     }
 
-    /** Peek without clearing. */
+    public List<BackPointModel> history(UUID id) { return storage.getPlayerData(id).getBackHistory(); }
+
     @Nullable
-    public BackPoint peek(@Nonnull UUID playerId) {
-        BackPoint cached = backPoints.get(playerId);
-        if (cached != null) return cached;
-        BackPointModel model = storage.getPlayerData(playerId).getBack();
-        if (model == null) return null;
-        BackPoint point = new BackPoint(
-                model.getWorldName(),
-                model.getX(), model.getY(), model.getZ(),
-                model.getYaw(), model.getPitch(),
-                model.getRecordedAt()
-        );
-        backPoints.put(playerId, point);
-        return point;
-    }
-
-    /** Consume (returns and clears). */
-    @Nullable
-    public BackPoint consume(@Nonnull UUID playerId) {
-        BackPoint removed = backPoints.remove(playerId);
-        if (removed != null) {
-            clearPersisted(playerId);
-            return removed;
-        }
-        BackPointModel model = storage.getPlayerData(playerId).getBack();
-        if (model != null) {
-            clearPersisted(playerId);
-            return new BackPoint(
-                    model.getWorldName(),
-                    model.getX(), model.getY(), model.getZ(),
-                    model.getYaw(), model.getPitch(),
-                    model.getRecordedAt()
-            );
+    public BackPointModel select(UUID id, String selector) {
+        var entries = history(id);
+        for (int i=0; i<entries.size(); i++) {
+            var entry = entries.get(i);
+            if (selector.equals(String.valueOf(i+1)) || selector.equalsIgnoreCase(entry.getCause())) return entry;
         }
         return null;
     }
 
-    public void clear(@Nonnull UUID playerId) {
-        backPoints.remove(playerId);
-        clearPersisted(playerId);
+    public synchronized void consume(UUID id, BackPointModel point) {
+        var data = storage.getPlayerData(id);
+        var entries = new ArrayList<>(data.getBackHistory());
+        if (!entries.remove(point)) return;
+        data.setBackHistory(entries);
+        storage.savePlayerDataAsync(id, data);
     }
 
-    public void onPlayerQuit(@Nonnull UUID playerId) {
-        backPoints.remove(playerId);
+    public void clear(UUID id) {
+        var data = storage.getPlayerData(id);
+        data.setBackHistory(List.of());
+        storage.savePlayerDataAsync(id, data);
     }
 
-    private void persist(@Nonnull UUID playerId, @Nonnull BackPoint point) {
-        PlayerDataModel data = storage.getPlayerData(playerId);
-        data.setBack(new BackPointModel(
-                point.worldName,
-                point.x, point.y, point.z,
-                point.yaw, point.pitch,
-                point.recordedAt
-        ));
-        storage.savePlayerDataAsync(playerId, data);
-    }
-
-    private void clearPersisted(@Nonnull UUID playerId) {
-        PlayerDataModel data = storage.getPlayerData(playerId);
-        if (data.getBack() != null) {
-            data.setBack(null);
-            storage.savePlayerDataAsync(playerId, data);
-        }
-    }
+    public void onPlayerQuit(UUID id) { /* StorageManager owns the cache. */ }
 
     private static boolean isFiniteLocation(double x, double y, double z, float yaw, float pitch) {
         return Double.isFinite(x)
@@ -115,26 +83,4 @@ public final class BackManager {
                 && Float.isFinite(pitch);
     }
 
-    public static final class BackPoint {
-        private final String worldName;
-        private final double x, y, z;
-        private final float yaw, pitch;
-        private final long recordedAt;
-
-        private BackPoint(String worldName, double x, double y, double z, float yaw, float pitch, long recordedAt) {
-            this.worldName = worldName;
-            this.x = x; this.y = y; this.z = z;
-            this.yaw = yaw; this.pitch = pitch;
-            this.recordedAt = recordedAt;
-        }
-
-        public String getWorldName() { return worldName; }
-        public double getX() { return x; }
-        public double getY() { return y; }
-        public double getZ() { return z; }
-        public float getYaw() { return yaw; }
-        public float getPitch() { return pitch; }
-        public long getRecordedAt() { return recordedAt; }
-    }
 }
-

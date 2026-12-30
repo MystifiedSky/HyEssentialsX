@@ -97,7 +97,7 @@ public final class PlayerDataListener {
             if (player == null) return;
 
             PlayerDataModel data = storage.getPlayerData(player.getUuid());
-            if (isFirstJoin(data) && !data.isStarterKitClaimed()) {
+            if (storage.isPlayerDataAvailable(player.getUuid()) && !data.isStarterKitClaimed()) {
                 pendingStarterKitGrants.add(player.getUuid());
             }
 
@@ -201,7 +201,10 @@ public final class PlayerDataListener {
 
             java.util.List<ItemStack> overflow = InventoryUtil.applyKit(inventory, kit.getItems());
             if (!overflow.isEmpty()) {
-                dropOverflow(player, overflow);
+                boolean saved=new xyz.thelegacyvoyage.hyessentialsx.managers.KitManager(storage).queue(playerRef.getUuid(),kit,true);
+                if (saved) pendingStarterKitGrants.remove(uuid);
+                Messages.sendPrefixedKey(playerRef,saved?"kit.pending":"kit.inventory_full",java.util.Map.of());
+                return;
             }
 
             data.setStarterKitClaimed(true);
@@ -214,31 +217,8 @@ public final class PlayerDataListener {
         return data.getLastSeenAt() == 0L && data.getFirstJoinAt() <= 0L;
     }
 
-    private void dropOverflow(@Nonnull Player player, @Nonnull java.util.List<ItemStack> overflow) {
-        for (ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            if (!tryDropItem(player, stack)) {
-                return;
-            }
-        }
-    }
 
-    private boolean tryDropItem(@Nonnull Player player, @Nonnull ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (Method method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(ItemStack.class)) continue;
-                try {
-                    method.invoke(player, stack);
-                    return true;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        Log.warn("Failed to drop starter kit overflow items.");
-        return false;
-    }
+
+
 }
 

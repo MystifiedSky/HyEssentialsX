@@ -175,6 +175,10 @@ public final class MoneyCommand extends CommandBase {
         String displayName = resolveDisplayName(online, uuid, targetName);
         String formatted = economy.formatAmount(amount);
 
+        if (!economy.isAvailable(uuid)) {
+            Messages.errKey(context, "economy.transaction_failed", Map.of());
+            return;
+        }
         if (sub.equals("set")) {
             long updated = economy.setBalance(uuid, amount);
             formatted = economy.formatAmount(updated);
@@ -201,7 +205,11 @@ public final class MoneyCommand extends CommandBase {
             return;
         }
 
-        long updated = economy.deposit(uuid, amount);
+        if (!economy.tryDeposit(uuid, amount)) {
+            Messages.errKey(context, "economy.transaction_failed", Map.of());
+            return;
+        }
+        long updated = economy.getBalance(uuid);
         Messages.okKey(context, "economy.money.give", Map.of(
                 "player", displayName,
                 "amount", formatted

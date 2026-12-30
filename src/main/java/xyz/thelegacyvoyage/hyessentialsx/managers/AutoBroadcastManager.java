@@ -12,6 +12,7 @@ import com.hypixel.hytale.server.core.command.system.CommandSender;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.util.EventTitleUtil;
+import com.hypixel.hytale.protocol.packets.interface_.EventTitleStyle;
 import com.hypixel.hytale.server.core.util.NotificationUtil;
 import org.joml.Vector3d;
 import xyz.thelegacyvoyage.hyessentialsx.models.AnnouncementPresetModel;
@@ -45,6 +46,21 @@ public final class AutoBroadcastManager {
     private int nextIndex = 0;
     private ScheduledFuture<?> task;
     private int scheduledIntervalSeconds = -1;
+
+    private StorageManager storage;
+    public void bind(StorageManager storage) { this.storage=storage; }
+
+    public boolean preview(String name, PlayerRef player) {
+        var preset = getPreset(name);
+        if (preset == null) return false;
+        var audience=List.of(player);
+        executeChat(preset,audience,true);
+        executeTitle(preset,audience);
+        executeNotification(preset,audience);
+        executeSound(preset,audience);
+        executeParticle(preset,audience);
+        return true;
+    }
 
     public AutoBroadcastManager(@Nonnull ConfigManager config) {
         this.config = config;
@@ -152,8 +168,8 @@ public final class AutoBroadcastManager {
         executeChat(preset, targets, force);
         executeTitle(preset, targets);
         executeNotification(preset, targets);
-        executeSound(preset, targets);
-        executeParticle(preset, targets);
+        executeSound(preset, targets.stream().filter(p->storage==null || storage.getPlayerData(p.getUuid()).preference("sounds","on").equals("on")).toList());
+        executeParticle(preset, targets.stream().filter(p->storage==null || storage.getPlayerData(p.getUuid()).preference("effects","on").equals("on")).toList());
         executeCommands(preset, targets);
         return targets.size();
     }
@@ -198,6 +214,11 @@ public final class AutoBroadcastManager {
         String permission = preset.getPermission();
         for (PlayerRef player : universe.getPlayers()) {
             if (player == null) continue;
+            if (storage!=null && !preset.getName().startsWith("staff_")) {
+                var prefs=storage.getPlayerData(player.getUuid());
+                if (prefs.preference("announcements","on").equals("off") ||
+                    preset.getName().startsWith("tip_") && prefs.preference("tips","on").equals("off")) continue;
+            }
             if (permission.isBlank() || CommandPermissionUtil.hasPermission(player, permission)) {
                 out.add(player);
             }
@@ -260,7 +281,7 @@ public final class AutoBroadcastManager {
                         player,
                         Messages.m(resolveString(player, title.getPrimary())),
                         Messages.m(resolveString(player, title.getSecondary())),
-                        title.isMajor()
+                        title.isMajor() ? EventTitleStyle.Major : EventTitleStyle.Default
                 );
             } catch (Throwable t) {
                 Log.warn("Failed to send announcement title '" + preset.getName() + "': " + t.getMessage());

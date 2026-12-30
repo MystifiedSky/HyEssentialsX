@@ -202,7 +202,7 @@ public final class EssentialsPlusMigration extends ModMigration {
                         lastSeen,
                         lastJoin,
                         playtimeSeconds
-                ));
+                ).extras(data));
             } catch (Exception e) {
                 Log.warn("[HyEssentialsX] Failed to read EssentialsPlus user file " + userFile.getName() + ": " + e.getMessage());
             }
@@ -254,7 +254,7 @@ public final class EssentialsPlusMigration extends ModMigration {
         double z;
     }
 
-    private static final class UserData {
+    private static final class UserData extends Extras {
         String uuid;
         String username;
         Long firstJoinTimestamp;

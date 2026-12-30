@@ -188,8 +188,8 @@ public final class TpaUI extends InteractiveCustomUIPage<TpaUI.UIEventData> {
         if (!cooldowns.canUse(playerRef, CooldownKeys.TPA, "/tpa", BYPASS_PERMISSION)) {
             return;
         }
-        if (tpManager.isTpaIgnored(target.getUuid())) {
-            Messages.sendPrefixedKey(playerRef, "tpa.target_ignored", Map.of("player", target.getUsername()));
+        if (tpManager.unavailable(target.getUuid(),playerRef.getUuid())) {
+            Messages.sendPrefixedKey(playerRef, "player.not_found", Map.of("player", target.getUsername()));
             return;
         }
         boolean created = tpManager.addTpaRequest(playerRef.getUuid(), target.getUuid());

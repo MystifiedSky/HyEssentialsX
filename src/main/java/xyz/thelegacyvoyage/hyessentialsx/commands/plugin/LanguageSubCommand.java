@@ -25,6 +25,26 @@ public class LanguageSubCommand extends CommandBase {
         super("language", "Set your HyEssentialsX language");
         this.languageManager = languageManager;
         this.setPermissionGroups();
+        this.addAliases("lang");
+        addSubCommand(new CommandBase("check","Check translations") {
+            { requireNoPermission(); setAllowsExtraArguments(true); }
+            protected void executeSync(CommandContext ctx) {
+                if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),"hyessentialsx.language.check")) {
+                    Messages.noPerm(ctx,"/hex lang check"); return;
+                }
+                try {
+                    var words=ctx.getInputString().strip().split("\\s+");
+                    if (words.length==5) {
+                        String sample=languageManager.translate(words[3],words[4],java.util.Map.of());
+                        Messages.send(ctx,sample.replaceAll("\\{[a-zA-Z0-9_]+\\}","Example"));
+                        return;
+                    }
+                    var report=languageManager.checkBundles();
+                    report.stream().limit(50).forEach(line->Messages.send(ctx,line));
+                    Messages.send(ctx,"Report rows: "+report.size());
+                } catch (Exception ex) { Messages.err(ctx,"Check language JSON syntax and files."); }
+            }
+        });
         this.addUsageVariant(new SetLanguageCommand());
     }
 

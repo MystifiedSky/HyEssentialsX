@@ -15,7 +15,6 @@ import com.hypixel.hytale.server.core.modules.entity.component.TransformComponen
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.components.NPCComponent;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.managers.EconomyManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.ShopAdminDraftCache;
 import xyz.thelegacyvoyage.hyessentialsx.managers.ShopManager;
@@ -25,7 +24,7 @@ import xyz.thelegacyvoyage.hyessentialsx.ui.ShopBrowseUI;
 import xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.Log;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
-import xyz.thelegacyvoyage.hyessentialsx.util.ServerCompatUtil;
+import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcEntityUtil;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -100,8 +99,7 @@ public final class ShopNpcListener {
         if (playerRefComponent == null) {
             return;
         }
-        NPCEntity targetNpc = resolveTargetNpc(event.getTargetEntityRef());
-        ShopModel shop = resolveShopFromTarget(targetNpc, playerRefComponent, player);
+        ShopModel shop = resolveShopFromTarget(event.getTargetEntityRef(), playerRefComponent, player);
         if (shop == null) {
             if (DEBUG) {
                 Log.info("[ShopNPC] MouseRight no shop resolved.");
@@ -138,44 +136,25 @@ public final class ShopNpcListener {
     }
 
     @Nullable
-    private ShopModel resolveShopFromTarget(@Nullable NPCEntity targetEntity,
+    private ShopModel resolveShopFromTarget(@Nullable Ref<EntityStore> target,
                                             @Nonnull PlayerRef playerRefComponent,
                                             @Nonnull Player player) {
-        if (targetEntity != null) {
-            ShopModel direct = resolveShopByNpcEntity(targetEntity);
-            if (direct != null) return direct;
-        }
-        return resolveNearbyShop(playerRefComponent, player);
+        ShopModel direct = resolveClickedShop(target);
+        return direct != null ? direct : resolveNearbyShop(playerRefComponent, player);
     }
 
     @Nullable
-    private NPCEntity resolveTargetNpc(@Nullable Ref<EntityStore> targetRef) {
-        if (targetRef == null || !targetRef.isValid()) {
-            return null;
-        }
-        try {
-            return targetRef.getStore().getComponent(targetRef, NPCEntity.getComponentType());
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    @Nullable
-    private ShopModel resolveShopByNpcEntity(@Nonnull NPCEntity npcEntity) {
-        java.util.UUID npcUuid = ServerCompatUtil.getUuid(npcEntity);
-        if (npcUuid == null) {
-            return null;
-        }
-        String npcId = npcUuid.toString();
-        ShopModel byId = shopManager.findShopByNpcId(npcId);
-        if (byId != null) {
-            return byId;
-        }
-        ShopNpcModel byPos = resolveNpcByPosition(npcEntity);
-        if (byPos == null) {
-            return null;
-        }
-        return shopManager.getShop(byPos.getShopName());
+    private ShopModel resolveClickedShop(@Nullable Ref<EntityStore> target) {
+        if (target == null || !target.isValid()) return null;
+        Store<EntityStore> store = target.getStore();
+        NPCComponent npc = store.getComponent(target, NPCComponent.getComponentType());
+        if (npc == null) return null;
+        java.util.UUID id = ShopNpcEntityUtil.getNpcUuid(store, target);
+        if (id == null) return null;
+        ShopModel direct = shopManager.findShopByNpcId(id.toString());
+        if (direct != null) return direct;
+        ShopNpcModel byPos = resolveNpcByPosition(store, target, npc);
+        return byPos == null ? null : shopManager.getShop(byPos.getShopName());
     }
 
     @Nullable
@@ -210,12 +189,19 @@ public final class ShopNpcListener {
         return shopManager.getShop(best.getShopName());
     }
 
-    private ShopNpcModel resolveNpcByPosition(@Nonnull NPCEntity npcEntity) {
-        org.joml.Vector3d pos = getNpcPosition(npcEntity);
+    @Nullable
+    private ShopNpcModel resolveNpcByPosition(@Nonnull Store<EntityStore> store,
+                                              @Nonnull Ref<EntityStore> ref,
+                                              @Nonnull NPCComponent component) {
+        org.joml.Vector3d pos = component.getLeashPoint();
+        if (pos == null) {
+            TransformComponent transform = store.getComponent(ref, TransformComponent.getComponentType());
+            pos = transform == null ? null : transform.getPosition();
+        }
         if (pos == null) {
             return null;
         }
-        String worldName = npcEntity.getWorld() != null ? npcEntity.getWorld().getName() : "";
+        String worldName = store.getExternalData().getWorld().getName();
         ShopNpcModel best = null;
         double bestDistSq = Double.MAX_VALUE;
         for (ShopNpcModel npc : shopManager.listAllNpcs()) {
@@ -233,27 +219,6 @@ public final class ShopNpcListener {
             }
         }
         return bestDistSq <= 2.25D ? best : null;
-    }
-
-    private org.joml.Vector3d getNpcPosition(@Nonnull NPCEntity npcEntity) {
-        try {
-            Ref<EntityStore> ref = npcEntity.getReference();
-            if (ref != null && ref.isValid()) {
-                NPCComponent npc = ref.getStore().getComponent(ref, NPCComponent.getComponentType());
-                if (npc != null && npc.getLeashPoint() != null) {
-                    return npc.getLeashPoint();
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        try {
-            TransformComponent transform = ServerCompatUtil.getTransform(npcEntity);
-            if (transform != null && transform.getPosition() != null) {
-                return transform.getPosition();
-            }
-        } catch (Exception ignored) {
-        }
-        return null;
     }
 
     private boolean hasPermission(@Nonnull Player player,

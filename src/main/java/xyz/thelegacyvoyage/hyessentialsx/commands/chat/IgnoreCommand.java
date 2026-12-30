@@ -24,7 +24,7 @@ public final class IgnoreCommand extends AbstractPlayerCommand {
 
     private final IgnoreManager ignoreManager;
     private final CommandCooldownManager cooldowns;
-    private final RequiredArg<PlayerRef> targetArg;
+    private final RequiredArg<java.util.List<String>> targetArg;
 
     public IgnoreCommand(@Nonnull IgnoreManager ignoreManager,
                          @Nonnull CommandCooldownManager cooldowns) {
@@ -33,7 +33,7 @@ public final class IgnoreCommand extends AbstractPlayerCommand {
         this.cooldowns = cooldowns;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
-        this.targetArg = withRequiredArg("player", "Target player", ArgTypes.PLAYER_REF);
+        this.targetArg = withListRequiredArg("player", "Name, UUID or list", ArgTypes.STRING);
     }
 
     {
@@ -54,12 +54,41 @@ public final class IgnoreCommand extends AbstractPlayerCommand {
             return;
         }
 
-        PlayerRef target = context.get(targetArg);
+        var args = context.get(targetArg);
+        if (args.isEmpty()) return;
+        String name = args.getFirst();
+        long minutes = 0;
+        if (name.equalsIgnoreCase("list")) {
+            var owner = playerRef.getUuid();
+            if (args.size() > 1) {
+                if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(context.sender(), "hyessentialsx.ignore.inspect")) {
+                    Messages.noPerm(context,"/ignore list <player>"); return;
+                }
+                owner = ignoreManager.resolve(args.get(1));
+            }
+            if (owner == null) Messages.errKey(context,"player.not_found",Map.of());
+            else Messages.sendKey(context,"ignore.list",Map.of("players",ignoreManager.list(owner)));
+            return;
+        }
+        if (name.equalsIgnoreCase("clear")) {
+            if (args.size()!=2 || !"confirm".equalsIgnoreCase(args.get(1))) {
+                Messages.warnKey(context,"ignore.confirm",Map.of()); return;
+            }
+            ignoreManager.clear(playerRef.getUuid());
+            Messages.okKey(context,"ignore.list",Map.of("players","-")); return;
+        }
+        if (args.size()>1) {
+            try { minutes = Long.parseLong(args.get(1)); } catch (NumberFormatException ignored) {}
+            if (minutes<1 || minutes>525600 || args.size()!=2) {
+                Messages.errKey(context,"ignore.duration",Map.of()); return;
+            }
+        }
+        var target = ignoreManager.resolve(name);
         if (target == null) {
             Messages.errKey(context, "player.not_found", Map.of());
             return;
         }
-        if (playerRef.getUuid().equals(target.getUuid())) {
+        if (playerRef.getUuid().equals(target)) {
             Messages.errKey(context, "ignore.self", Map.of());
             return;
         }
@@ -67,11 +96,13 @@ public final class IgnoreCommand extends AbstractPlayerCommand {
             return;
         }
 
-        boolean ignoring = ignoreManager.toggleIgnore(playerRef.getUuid(), target.getUuid());
+        boolean ignoring = true;
+        if (minutes > 0) ignoreManager.timed(playerRef.getUuid(),target,minutes);
+        else ignoring = ignoreManager.toggleIgnore(playerRef.getUuid(), target);
         if (ignoring) {
-            Messages.okKey(context, "ignore.enabled", Map.of("player", target.getUsername()));
+            Messages.okKey(context, "ignore.enabled", Map.of("player", name));
         } else {
-            Messages.okKey(context, "ignore.disabled", Map.of("player", target.getUsername()));
+            Messages.okKey(context, "ignore.disabled", Map.of("player", name));
         }
     }
 }

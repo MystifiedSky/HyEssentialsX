@@ -290,7 +290,7 @@ public final class MailCommand extends CommandBase {
         String targetDisplay = resolveDisplayName(online, targetId, targetName);
         MailManager.SendResult result = mail.sendMail(
                 sender.getUuid(),
-                sender.getUsername(),
+                nicknames.displayName(sender),
                 targetId,
                 targetDisplay,
                 message,
@@ -540,6 +540,7 @@ public final class MailCommand extends CommandBase {
                     Messages.okKey(context, "mail.sent", Map.of("player", targetName));
                 }
             }
+            case BLOCKED -> Messages.errKey(context, "mail.unavailable", Map.of());
             case DISABLED -> Messages.errKey(context, "mail.disabled", Map.of());
             case MESSAGE_TOO_LONG -> Messages.errKey(context, "mail.message_too_long", Map.of(
                     "max", String.valueOf(config.getMailMaxMessageLength())
@@ -562,7 +563,7 @@ public final class MailCommand extends CommandBase {
 
     @Nonnull
     private String resolveDisplayName(@Nullable PlayerRef online, @Nonnull UUID uuid, @Nonnull String fallback) {
-        if (online != null) return online.getUsername();
+        if (online != null) return nicknames.displayName(online);
         PlayerDataModel data = storage.getPlayerData(uuid);
         String name = data.getLastKnownName();
         if (name != null && !name.isBlank()) return name;

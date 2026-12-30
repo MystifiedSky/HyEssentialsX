@@ -21,6 +21,45 @@ public final class TPManager {
     private volatile long tpaRequestTimeoutMs;
     private final ConcurrentHashMap<UUID, Boolean> tpaIgnore = new ConcurrentHashMap<>();
 
+    private java.util.function.BiPredicate<UUID, UUID> blocked = (target,sender) -> false;
+    public void setIgnoreCheck(java.util.function.BiPredicate<UUID,UUID> check) { blocked = check; }
+
+    public boolean unavailable(UUID target,UUID requester) {
+        return isTpaIgnored(target) || blocked.test(target,requester);
+    }
+
+    public java.util.List<PendingRequest> outgoing(UUID sender) {
+        long now=System.currentTimeMillis();
+        var out=new java.util.ArrayList<PendingRequest>();
+        tpaByTarget.forEach((target,requests)->{
+            var r=requests.get(sender);
+            if (r!=null && !r.isExpired(now,tpaRequestTimeoutMs) && !unavailable(target,sender))
+                out.add(new PendingRequest(r.code,target,r.type,(now-r.createdAt)/1000,
+                    tpaRequestTimeoutMs==0?-1:Math.max(0,(r.createdAt+tpaRequestTimeoutMs-now)/1000)));
+        });
+        return out;
+    }
+
+    public record PendingRequest(String id, UUID sender, TpaType type, long age, long remaining) {}
+    public java.util.List<PendingRequest> requests(UUID target) {
+        var all = tpaByTarget.get(target);
+        if (all == null) return java.util.List.of();
+        var out = new java.util.ArrayList<PendingRequest>();
+        long now = System.currentTimeMillis();
+        all.forEach((id,r) -> {
+            if (!r.isExpired(now,tpaRequestTimeoutMs) && !unavailable(target,id))
+                out.add(new PendingRequest(r.code,id,r.type,(now-r.createdAt)/1000,
+                    tpaRequestTimeoutMs==0 ? -1 : (r.createdAt+tpaRequestTimeoutMs-now)/1000));
+        });
+        return out;
+    }
+
+    public LatestRequest byCode(UUID target, String code) {
+        var matches = requests(target).stream().filter(r -> r.id().equalsIgnoreCase(code)).toList();
+        if (matches.size()!=1) return null;
+        return new LatestRequest(matches.getFirst().sender(),matches.getFirst().type());
+    }
+
     public TPManager() {
         this(DEFAULT_TPA_TIMEOUT_MS);
     }
@@ -168,7 +207,7 @@ public final class TPManager {
     }
 
     private boolean addTpaRequest(@Nonnull UUID requester, @Nonnull UUID target, @Nonnull TpaType type) {
-        if (isTpaIgnored(target)) return false;
+        if (isTpaIgnored(target) || blocked.test(target,requester)) return false;
         ConcurrentHashMap<UUID, TpaRequest> byRequester =
                 tpaByTarget.computeIfAbsent(target, ignored -> new ConcurrentHashMap<>());
         long now = System.currentTimeMillis();
@@ -184,7 +223,7 @@ public final class TPManager {
         ConcurrentHashMap<UUID, TpaRequest> byRequester = tpaByTarget.get(target);
         if (byRequester == null) return false;
         TpaRequest request = byRequester.get(requester);
-        if (request == null) return false;
+        if (request == null || unavailable(target,requester)) return false;
         long now = System.currentTimeMillis();
         if (request.isExpired(now, tpaRequestTimeoutMs)) {
             byRequester.remove(requester);
@@ -215,7 +254,7 @@ public final class TPManager {
                 byRequester.remove(entry.getKey());
                 continue;
             }
-            if (request.createdAt > latestAt) {
+            if (!unavailable(target,entry.getKey()) && request.createdAt > latestAt) {
                 latestAt = request.createdAt;
                 latest = entry.getKey();
                 latestType = request.type;
@@ -273,6 +312,7 @@ public final class TPManager {
     }
 
     private static final class TpaRequest {
+        final String code = UUID.randomUUID().toString().substring(0,8);
         final long createdAt;
         final TpaType type;
 

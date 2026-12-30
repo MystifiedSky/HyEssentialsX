@@ -41,6 +41,8 @@ import java.util.concurrent.TimeUnit;
 public final class SleepPercentManager {
 
     private final ConfigManager config;
+    private AfkManager afk;
+    public void bind(AfkManager afk) { this.afk=afk; }
     private ScheduledExecutorService scheduler;
     private ScheduledFuture<?> sleepCheckTask;
     private final Map<String, Set<UUID>> lastSleepingByWorld = new HashMap<>();
@@ -108,6 +110,8 @@ public final class SleepPercentManager {
             if (worldSleep instanceof WorldSlumber) return;
 
             Collection<PlayerRef> playerRefs = world.getPlayerRefs();
+            if (afk!=null && config.excludeIdleSleep())
+                playerRefs=playerRefs.stream().filter(p -> !afk.isAfk(p.getUuid())).toList();
             if (playerRefs.isEmpty()) return;
 
             int totalPlayers = playerRefs.size();

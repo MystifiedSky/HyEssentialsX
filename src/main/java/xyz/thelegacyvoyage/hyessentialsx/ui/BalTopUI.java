@@ -96,22 +96,22 @@ public final class BalTopUI extends InteractiveCustomUIPage<BalTopUI.UIEventData
 
     private List<BalanceEntry> loadEntries() {
         List<BalanceEntry> entries = new ArrayList<>();
-        for (UUID uuid : storage.listPlayerIds()) {
+        storage.forEachPlayerDataSnapshot((uuid, data) -> {
             if (isExempt(uuid)) {
-                continue;
+                return;
             }
             PlayerRef online = Universe.get().getPlayer(uuid);
             String name = online != null ? online.getUsername() : null;
-            PlayerDataModel data = storage.getPlayerData(uuid);
             if (name == null || name.isBlank()) {
                 name = data.getLastKnownName();
             }
             if (name == null || name.isBlank()) {
                 name = uuid.toString();
             }
-            long balance = economy.getBalance(uuid);
+            long balance = economy.readBalance(data);
             entries.add(new BalanceEntry(name, balance));
-        }
+        });
+
         entries.sort(Comparator.comparingLong((BalanceEntry entry) -> entry.balance).reversed()
                 .thenComparing(entry -> entry.name.toLowerCase(Locale.ROOT)));
         return entries;

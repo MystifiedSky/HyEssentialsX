@@ -38,6 +38,29 @@ public final class TpaCommand extends AbstractPlayerCommand {
         this.setPermissionGroups();
         this.addUsageVariant(new RequestSubCommand());
         this.addSubCommand(new GuiSubCommand());
+        this.addSubCommand(new com.hypixel.hytale.server.core.command.system.basecommands.CommandBase("pending", "List requests") {
+            { requireNoPermission(); }
+            protected void executeSync(CommandContext ctx) {
+                var player = xyz.thelegacyvoyage.hyessentialsx.util.CommandSenderUtil.resolvePlayer(ctx);
+                if (player == null || !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(), PERMISSION_NODE)) {
+                    Messages.noPerm(ctx,"/tpa pending"); return;
+                }
+                var requests = tpManager.requests(player.getUuid());
+                var sent=tpManager.outgoing(player.getUuid());
+                for (var r:sent) {
+                    var to=com.hypixel.hytale.server.core.universe.Universe.get().getPlayer(r.sender());
+                    if (to!=null) Messages.sendKey(ctx,"tpa.sent.entry",java.util.Map.of(
+                        "player",to.getUsername(),"type",r.type().name(),"age",""+r.age(),"remaining",r.remaining()<0?"-":""+r.remaining()));
+                }
+                if (sent.isEmpty() && requests.isEmpty()) Messages.sendKey(ctx,"tpa.accept.none",java.util.Map.of());
+                for (var r : requests) {
+                    var from = com.hypixel.hytale.server.core.universe.Universe.get().getPlayer(r.sender());
+                    if (from != null) Messages.sendKey(ctx,"tpa.pending.entry",java.util.Map.of(
+                        "player",from.getUsername(),"id",r.id(),"type",r.type().name(),
+                        "age",String.valueOf(r.age()),"remaining",r.remaining()<0?"-":String.valueOf(r.remaining())));
+                }
+            }
+        });
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
 
@@ -78,8 +101,8 @@ public final class TpaCommand extends AbstractPlayerCommand {
             return;
         }
 
-        if (tpManager.isTpaIgnored(target.getUuid())) {
-            Messages.warnKey(context, "tpa.target_ignored", java.util.Map.of("player", target.getUsername()));
+        if (tpManager.unavailable(target.getUuid(),playerRef.getUuid())) {
+            Messages.warnKey(context, "player.not_found", java.util.Map.of("player", target.getUsername()));
             return;
         }
 

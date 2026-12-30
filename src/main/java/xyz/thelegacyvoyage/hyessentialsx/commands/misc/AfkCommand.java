@@ -31,6 +31,7 @@ public final class AfkCommand extends AbstractPlayerCommand {
         this.config = config;
         this.cooldowns = cooldowns;
         this.setPermissionGroups();
+        setAllowsExtraArguments(true);
         CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
 
@@ -58,7 +59,16 @@ public final class AfkCommand extends AbstractPlayerCommand {
             return;
         }
 
-        afk.toggleAfk(playerRef);
+        String[] tokens=context.getInputString().strip().split("\\s+");
+        if (tokens.length>1) {
+            if (!CommandPermissionUtil.hasPermission(context.sender(),"hyessentialsx.afk.other")) {
+                Messages.noPerm(context,"/afk <player>"); return;
+            }
+            var other=com.hypixel.hytale.server.core.universe.Universe.get().getPlayers().stream()
+                .filter(p -> p.getUsername().equalsIgnoreCase(tokens[1])).findFirst().orElse(null);
+            if (other==null) { Messages.errKey(context,"player.not_found",java.util.Map.of()); return; }
+            afk.toggleAfk(other);
+        } else afk.toggleAfk(playerRef);
         cooldowns.apply(playerRef, CooldownKeys.AFK);
     }
 }

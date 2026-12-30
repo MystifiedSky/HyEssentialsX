@@ -176,24 +176,19 @@ public final class WarpCommand extends CommandBase {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.WARP),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.warp(finalTarget,()->TeleportationUtil.teleportToLocation(
                                 buffer,
                                 finalTargetRef,
                                 warp.getWorldName(),
                                 warp.x(), warp.y(), warp.z(),
                                 warp.yaw(), warp.pitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(finalTarget, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        ))) return;
+                        backManager.recordLocation("warp",
                                 finalTargetId,
                                 startWorldName,
                                 startPos.x(), startPos.y(), startPos.z(),
                                 startYaw, startPitch
                         );
-                        cooldowns.apply(finalTarget, CooldownKeys.WARP);
                         Messages.sendPrefixedKey(finalTarget, "teleport.success.warp", Map.of("warp", resolvedWarpName));
                     }
             );
@@ -204,32 +199,16 @@ public final class WarpCommand extends CommandBase {
             return;
         }
 
-        com.hypixel.hytale.math.vector.Transform transform = target.getTransform();
-        if (transform != null && transform.getPosition() != null) {
-            com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-            float startYaw = (rot != null) ? rot.y() : 0f;
-            float startPitch = (rot != null) ? rot.x() : 0f;
-            backManager.recordLocation(
-                    target.getUuid(),
-                    targetWorld.getName(),
-                    transform.getPosition().x(), transform.getPosition().y(), transform.getPosition().z(),
-                    startYaw, startPitch
-            );
-        }
+        Runnable recordOrigin = backManager.capture("warp", target, targetWorld.getName());
 
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.warp(target,()->TeleportationUtil.teleportToLocation(
                 targetStore,
                 targetRef,
                 warp.getWorldName(),
                 warp.x(), warp.y(), warp.z(),
                 warp.yaw(), warp.pitch()
-        );
-        if (err != null) {
-            Messages.err(context, err);
-            return;
-        }
-
-        cooldowns.apply(target, CooldownKeys.WARP);
+        ))) return;
+        recordOrigin.run();
         if (isOther) {
             Messages.sendPrefixedKey(target, "teleport.success.warp", Map.of("warp", resolvedWarpName));
             Messages.ok(context, "Teleported " + target.getUsername() + " to warp '" + resolvedWarpName + "'.");

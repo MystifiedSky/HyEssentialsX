@@ -7,7 +7,6 @@ import com.hypixel.hytale.math.vector.Transform;
 import com.hypixel.hytale.server.core.command.system.CommandContext;
 import com.hypixel.hytale.server.core.command.system.basecommands.AbstractPlayerCommand;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
-import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import xyz.thelegacyvoyage.hyessentialsx.managers.CommandCooldownManager;
@@ -15,6 +14,8 @@ import xyz.thelegacyvoyage.hyessentialsx.util.ConfigManager;
 import xyz.thelegacyvoyage.hyessentialsx.util.CooldownKeys;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 
+import xyz.thelegacyvoyage.hyessentialsx.managers.VanishManager;
+import xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil;
 import javax.annotation.Nonnull;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,11 +27,13 @@ public final class NearCommand extends AbstractPlayerCommand {
 
     private final ConfigManager config;
     private final CommandCooldownManager cooldowns;
+    private final VanishManager vanish;
 
-    public NearCommand(@Nonnull ConfigManager config, @Nonnull CommandCooldownManager cooldowns) {
+    public NearCommand(@Nonnull ConfigManager config, @Nonnull CommandCooldownManager cooldowns, @Nonnull VanishManager vanish) {
         super("near", "Shows nearby players");
         this.config = config;
         this.cooldowns = cooldowns;
+        this.vanish = vanish;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.addAliases(new String[]{"nearby"});
@@ -71,7 +74,9 @@ public final class NearCommand extends AbstractPlayerCommand {
         double radiusSq = radius * radius;
 
         List<String> nearby = new ArrayList<>();
-        for (PlayerRef other : Universe.get().getPlayers()) {
+        boolean seeHidden = CommandPermissionUtil.hasPermission(context.sender(), "hyessentialsx.vanish.others");
+        for (PlayerRef other : world.getPlayerRefs()) {
+            if (!vanish.visibleInList(playerRef.getUuid(), other.getUuid(), seeHidden)) continue;
             if (other.getUuid().equals(playerRef.getUuid())) continue;
             Transform t = other.getTransform();
             if (t == null) continue;
@@ -94,7 +99,7 @@ public final class NearCommand extends AbstractPlayerCommand {
             return;
         }
 
-        cooldowns.apply(playerRef, CooldownKeys.NEAR);
+        if (!cooldowns.apply(playerRef, CooldownKeys.NEAR)) return;
         Messages.send(context, Messages.tr(playerRef, "near.list", java.util.Map.of(
                 "players", String.join(", ", nearby)
         )));

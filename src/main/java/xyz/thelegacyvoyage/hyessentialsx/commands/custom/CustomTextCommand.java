@@ -18,6 +18,7 @@ public final class CustomTextCommand extends CommandBase {
     private final ConfigManager config;
     private final String permission;
     private final String commandName;
+    private static final java.util.Set<java.util.UUID> RUNNING=java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public CustomTextCommand(@Nonnull CustomCommandManager manager,
                              @Nonnull ConfigManager config,
@@ -47,11 +48,33 @@ public final class CustomTextCommand extends CommandBase {
             return;
         }
         var definition = manager.getCommandOrNull(commandName);
-        if (definition == null || definition.getMessage() == null || definition.getMessage().isBlank()) {
+        if (definition == null) {
             Messages.errKey(context, "custom.unavailable", Map.of());
             return;
         }
         var player = CommandSenderUtil.resolvePlayer(context);
+        if (!definition.actions().isEmpty()) {
+            if (player==null || !RUNNING.add(player.getUuid())) { Messages.errKey(context,"custom.unavailable",Map.of()); return; }
+            var api=com.hypixel.hytale.server.core.command.system.CommandManager.get();
+            var sender=context.sender();
+            var future=java.util.concurrent.CompletableFuture.<Void>completedFuture(null);
+            for (String step:definition.actions()) {
+                String line=step.replaceFirst("^/","").replace("{player}",player.getUsername());
+                future=future.thenCompose(unused->{
+                    var name=line.split("\\s+",2)[0];
+                    var command=api.resolveCommand(name);
+                    if (!name.matches("[a-zA-Z0-9_-]+") || command==null || !command.hasPermission(sender)
+                            || manager.getCommandOrNull(command.getName())!=null || line.contains("\n") || line.contains("\r") || line.contains(";"))
+                        return java.util.concurrent.CompletableFuture.failedFuture(new IllegalArgumentException());
+                    return api.handleCommand(sender,line);
+                });
+            }
+            future.whenComplete((result,error)->{
+                RUNNING.remove(player.getUuid());
+                if (error!=null) Messages.errKey(context,"custom.unavailable",Map.of());
+            });
+        }
+        if (definition.getMessage().isBlank()) return;
         if (player == null) {
             Messages.send(context, definition.getMessage());
             return;

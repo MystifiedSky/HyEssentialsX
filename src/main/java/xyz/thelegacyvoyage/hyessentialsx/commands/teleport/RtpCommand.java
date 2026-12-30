@@ -58,6 +58,7 @@ public final class RtpCommand extends CommandBase {
         this.backManager = backManager;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
+        this.addSubCommand(new Range());
         this.addUsageVariant(new RtpOtherCommand());
         this.addUsageVariant(new RtpOtherWorldCommand());
         this.addAliases(new String[]{"randomtp", "wild"});
@@ -83,6 +84,23 @@ public final class RtpCommand extends CommandBase {
             return;
         }
         startRtp(context, senderPlayer, senderPlayer, null);
+    }
+
+    private final class Range extends CommandBase {
+        Range() {
+            super("range","Use a custom travel radius");
+            requireNoPermission();
+            withRequiredArg("min","Minimum distance",ArgTypes.INTEGER);
+            withRequiredArg("max","Maximum distance",ArgTypes.INTEGER);
+        }
+        protected void executeSync(CommandContext ctx) {
+            var p=CommandSenderUtil.resolvePlayer(ctx);
+            if (p==null || !config.isRtpEnabled() ||
+                !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),PERMISSION_NODE)) {
+                Messages.noPerm(ctx,"/rtp range"); return;
+            }
+            startRtp(ctx,p,p,null);
+        }
     }
 
     private void startRtp(@Nonnull CommandContext context,
@@ -149,8 +167,17 @@ public final class RtpCommand extends CommandBase {
             Messages.errKey(context, "teleport.position_unavailable", Map.of());
             return;
         }
-        int minDist = Math.max(0, config.getRtpMinDistance());
-        int maxDist = Math.max(10, config.getRtpMaxDistance());
+        var bounds=config.rtpRange(targetWorld.getName(),node ->
+            xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(target,node));
+        int minDist=bounds[0], maxDist=bounds[1];
+        if (context.getInputString().strip().split("\\s+").length==4 && context.getInputString().strip().matches("(?i)\\S+\\s+range\\s+.*")) {
+            var tokens=context.getInputString().strip().split("\\s+");
+            if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(context.sender(),"hyessentialsx.rtp.range")) {
+                Messages.noPerm(context,"/rtp range"); return;
+            }
+            minDist=Math.clamp(Integer.parseInt(tokens[2]),bounds[0],bounds[1]);
+            maxDist=Math.clamp(Integer.parseInt(tokens[3]),minDist,bounds[1]);
+        }
         if (minDist > maxDist) {
             minDist = maxDist;
         }
@@ -201,6 +228,8 @@ public final class RtpCommand extends CommandBase {
                 Messages.errKey(context, "player.not_found", Map.of());
                 return;
             }
+            var origin = target.getWorldUuid()==null ? null : Universe.get().getWorld(target.getWorldUuid());
+            if (origin == null) return;
             com.hypixel.hytale.math.vector.Rotation3f rot = transformNow.getRotation();
             float startYaw = (rot != null) ? rot.y() : 0f;
             float startPitch = (rot != null) ? rot.x() : 0f;
@@ -214,24 +243,20 @@ public final class RtpCommand extends CommandBase {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.RTP),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!config.isRtpEnabled() || !warmupRef.isValid() || target.getReference()!=warmupRef) return;
+                        if (!cooldowns.travel(target, CooldownKeys.RTP, targetWorld, () -> TeleportationUtil.teleportToLocation(
                                 buffer,
                                 warmupRef,
                                 targetWorld.getName(),
                                 targetX, targetY, targetZ,
                                 0f, 0f
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(target, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        ))) return;
+                        backManager.recordLocation("rtp",
                                 target.getUuid(),
-                                targetWorld.getName(),
+                                origin.getName(),
                                 startPos.x(), startPos.y(), startPos.z(),
                                 startYaw, startPitch
                         );
-                        cooldowns.apply(target, CooldownKeys.RTP);
                         Messages.sendPrefixedKey(target, "teleport.success.rtp", Map.of());
                     }
             );
@@ -257,39 +282,21 @@ public final class RtpCommand extends CommandBase {
         double targetY = destination.y();
         double targetZ = destination.z();
         targetStore.getExternalData().getWorld().execute(() -> {
-            Transform transformNow = target.getTransform();
-            if (transformNow != null && transformNow.getPosition() != null) {
-                com.hypixel.hytale.math.vector.Rotation3f rot = transformNow.getRotation();
-                float startYaw = (rot != null) ? rot.y() : 0f;
-                float startPitch = (rot != null) ? rot.x() : 0f;
-                backManager.recordLocation(
-                        target.getUuid(),
-                        targetWorld.getName(),
-                        transformNow.getPosition().x(),
-                        transformNow.getPosition().y(),
-                        transformNow.getPosition().z(),
-                        startYaw, startPitch
-                );
-            }
+            if (!targetRef.isValid() || target.getReference()!=targetRef || !config.isRtpEnabled()) return;
+            Runnable recordOrigin = backManager.capture("rtp", target, targetStore.getExternalData().getWorld().getName());
 
-            String err = TeleportationUtil.teleportToLocation(
+            if (!cooldowns.travel(target, CooldownKeys.RTP, targetWorld, () -> TeleportationUtil.teleportToLocation(
                     targetStore,
                     targetRef,
                     targetWorld.getName(),
                     targetX, targetY, targetZ,
                     0f, 0f
-            );
-            if (err != null) {
-                Messages.err(context, err);
-                return;
-            }
+            ))) return;
 
-            cooldowns.apply(target, CooldownKeys.RTP);
+            recordOrigin.run();
             Messages.sendPrefixedKey(target, "teleport.success.rtp", Map.of());
             if (isOther) {
                 Messages.okKey(context, "rtp.other.success", Map.of("player", target.getUsername()));
-            } else {
-                Messages.okKey(context, "teleport.success.rtp", Map.of());
             }
         });
     }
@@ -390,6 +397,11 @@ public final class RtpCommand extends CommandBase {
         double distance = minRadius + random.nextDouble() * (maxRadius - minRadius);
         int randomX = (int) (center.x() + distance * Math.cos(angle));
         int randomZ = (int) (center.z() + distance * Math.sin(angle));
+        if (config.isWorldBorderEnabled() && new xyz.thelegacyvoyage.hyessentialsx.managers.WorldBorderManager(config)
+                .isOutside(new Vector3d(randomX,0,randomZ))) {
+            findRandomSafeLocationAsync(world,center,minRadius,maxRadius,maxChecks,currentAttempt+1,callback);
+            return;
+        }
         // A loaded column no longer means its vertical sections are resident in 0.7.
         var loads = new java.util.ArrayList<java.util.concurrent.CompletableFuture<?>>();
         for (int y = MIN_WORLD_Y; y <= MAX_WORLD_Y + 2; y += 32) {

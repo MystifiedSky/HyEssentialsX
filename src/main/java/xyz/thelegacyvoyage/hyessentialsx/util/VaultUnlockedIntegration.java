@@ -61,6 +61,15 @@ public final class VaultUnlockedIntegration {
         storageManager = storage;
     }
 
+    public static java.util.List<String> providers() {
+        if (manager==null || providerNamesMethod==null) return java.util.List.of("unavailable");
+        try {
+            if (providerNamesMethod.invoke(manager) instanceof Collection<?> names)
+                return names.stream().map(Object::toString).sorted().toList();
+        } catch (ReflectiveOperationException ignored) {}
+        return java.util.List.of("unknown");
+    }
+
     public static void refresh() {
         EconomyManager economy = economyManager;
         StorageManager storage = storageManager;
@@ -504,6 +513,7 @@ public final class VaultUnlockedIntegration {
             return response(BigDecimal.ZERO, BigDecimal.ZERO, "FAILURE", "Unsupported currency.");
         }
         long amount = toPositiveMinorUnits(raw, economy);
+        if (!economy.isAvailable(uuid)) return response(BigDecimal.ZERO, BigDecimal.ZERO, "FAILURE", "Account unavailable.");
         long balance = economy.setBalance(uuid, amount);
         return response(toMajorAmount(amount, economy), toMajorAmount(balance, economy), "SUCCESS", "");
     }
@@ -542,7 +552,10 @@ public final class VaultUnlockedIntegration {
             long balance = economy.getBalance(uuid);
             return response(BigDecimal.ZERO, toMajorAmount(balance, economy), "FAILURE", "Invalid amount.");
         }
-        long balance = economy.deposit(uuid, amount);
+        if (!economy.tryDeposit(uuid, amount)) {
+            return response(BigDecimal.ZERO, toMajorAmount(economy.getBalance(uuid), economy), "FAILURE", "Account unavailable or balance limit reached.");
+        }
+        long balance = economy.getBalance(uuid);
         return response(toMajorAmount(amount, economy), toMajorAmount(balance, economy), "SUCCESS", "");
     }
 

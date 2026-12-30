@@ -66,30 +66,46 @@ public final class FlyManager {
         return enabled.containsKey(playerId);
     }
 
+    private final java.util.Map<UUID,Long> landing=new java.util.concurrent.ConcurrentHashMap<>();
+    public boolean safeLanding(UUID id) {
+        Long until=landing.get(id);
+        if (until==null) return false;
+        if (until>System.currentTimeMillis()) return true;
+        landing.remove(id,until);
+        return false;
+    }
+
     public boolean setEnabled(@Nonnull UUID playerId, boolean value) {
         if (value) {
             return enabled.put(playerId, Boolean.TRUE) == null;
         }
         clearExpiry(playerId);
-        return enabled.remove(playerId) != null;
+        if (enabled.remove(playerId)==null) return false;
+        landing.put(playerId,System.currentTimeMillis()+10000);
+        return true;
     }
 
     public boolean toggle(@Nonnull UUID playerId) {
+        if (perks!=null) perks.cancelFlight(playerId);
         if (enabled.remove(playerId) != null) return false;
         enabled.put(playerId, Boolean.TRUE);
         return true;
     }
 
     public void clear(@Nonnull UUID playerId) {
+        landing.remove(playerId);
+        if (perks!=null) perks.forget(playerId);
         enabled.remove(playerId);
         pendingApply.remove(playerId);
         flySpeedMultiplier.remove(playerId);
         baseHorizontalFlySpeed.remove(playerId);
         baseVerticalFlySpeed.remove(playerId);
-        clearExpiry(playerId);
+        // Disconnect must not turn a timed grant into an unlimited one.
+        sentExpiryWarnings.remove(playerId);
     }
 
     public void grantTimed(@Nonnull PlayerRef player, int minutes) {
+        if (perks!=null) perks.cancelFlight(player.getUuid());
         long expiresAt = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(Math.max(1, minutes));
         enabled.put(player.getUuid(), Boolean.TRUE);
         sentExpiryWarnings.remove(player.getUuid());
@@ -263,7 +279,16 @@ public final class FlyManager {
         }
     }
 
+    private PerkManager perks;
+    private ServerActivities activities;
+    public void activities(ServerActivities a) { activities=a; }
+    public void bind(PerkManager perks) { this.perks=perks; }
+
     private void tickExpiries() {
+        try { if (perks!=null) perks.tick(); }
+        catch (RuntimeException e) { xyz.thelegacyvoyage.hyessentialsx.util.Log.error("Perk update failed",e); }
+        try { if (activities!=null) activities.tick(); }
+        catch (RuntimeException e) { xyz.thelegacyvoyage.hyessentialsx.util.Log.error("Activity update failed",e); }
         if (storage == null || config == null || !config.isTimedFlightEnabled()) {
             return;
         }

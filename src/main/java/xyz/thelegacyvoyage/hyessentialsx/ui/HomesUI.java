@@ -176,27 +176,22 @@ public final class HomesUI extends InteractiveCustomUIPage<HomesUI.UIEventData> 
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.HOME),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                                 buffer,
                                 ref,
                                 home.getWorldId(),
                                 home.getWorldName(),
                                 home.x(), home.y(), home.z(),
                                 home.yaw(), home.pitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(playerRef, err);
-                            return;
-                        }
+                        ))) return;
                         if (startWorldName != null) {
-                            backManager.recordLocation(
+                            backManager.recordLocation("home",
                                     playerRef.getUuid(),
                                     startWorldName,
                                     startPos.x(), startPos.y(), startPos.z(),
                                     startYaw, startPitch
                             );
                         }
-                        cooldowns.apply(playerRef, CooldownKeys.HOME);
                         Messages.sendPrefixedKey(playerRef, "teleport.success.home", Map.of("home", name));
                     }
             );
@@ -204,38 +199,18 @@ public final class HomesUI extends InteractiveCustomUIPage<HomesUI.UIEventData> 
             return;
         }
 
-        com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
-        if (transform != null && transform.getPosition() != null) {
-            String worldName = resolveWorldName(store);
-            if (worldName != null) {
-                com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-                float startYaw = (rot != null) ? rot.y() : 0f;
-                float startPitch = (rot != null) ? rot.x() : 0f;
-                backManager.recordLocation(
-                        playerRef.getUuid(),
-                        worldName,
-                        transform.getPosition().x(),
-                        transform.getPosition().y(),
-                        transform.getPosition().z(),
-                        startYaw, startPitch
-                );
-            }
-        }
+        Runnable recordOrigin = backManager.capture("home", playerRef, resolveWorldName(store));
 
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                 store,
                 ref,
                 home.getWorldId(),
                 home.getWorldName(),
                 home.x(), home.y(), home.z(),
                 home.yaw(), home.pitch()
-        );
-        if (err != null) {
-            Messages.sendPrefixed(playerRef, err);
-            return;
-        }
+        ))) return;
 
-        cooldowns.apply(playerRef, CooldownKeys.HOME);
+        recordOrigin.run();
         Messages.sendPrefixedKey(playerRef, "teleport.success.home", Map.of("home", name));
     }
 

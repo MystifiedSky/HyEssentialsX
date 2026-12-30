@@ -420,6 +420,10 @@ public final class EcoAdminUI extends InteractiveCustomUIPage<EcoAdminUI.AdminEv
             setStatus("Select a player first.", "#ff6666");
             return;
         }
+        if (!economy.isAvailable(targetId)) {
+            setStatus("Account unavailable.", "#ff6666");
+            return;
+        }
         String targetName = selectedPlayerName == null || selectedPlayerName.isBlank()
                 ? resolveDisplayName(targetId, targetId.toString())
                 : selectedPlayerName;
@@ -431,7 +435,11 @@ public final class EcoAdminUI extends InteractiveCustomUIPage<EcoAdminUI.AdminEv
                     setStatus("Enter a valid positive amount.", "#ff6666");
                     return;
                 }
-                long updated = economy.deposit(targetId, amount);
+                if (!economy.tryDeposit(targetId, amount)) {
+                    setStatus("Account unavailable or balance limit reached.", "#ff6666");
+                    return;
+                }
+                long updated = economy.getBalance(targetId);
                 audit.log("ADMIN_GIVE", actor, targetName, amount, updated, "ecoadmin");
                 Messages.sendPrefixedKey(playerRef, "economy.money.give", Map.of(
                         "player", targetName,

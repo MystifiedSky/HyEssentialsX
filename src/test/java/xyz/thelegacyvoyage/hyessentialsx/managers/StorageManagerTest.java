@@ -129,6 +129,45 @@ class StorageManagerTest {
         assertTrue(storage.getPlayerData(uuid).getPlaytimeSeconds() >= 1L);
     }
 
+    @Test
+    void bulkReportUsesOneScanAndOverlaysCachedAccounts() {
+        UUID cachedId = UUID.randomUUID();
+        UUID offlineId = UUID.randomUUID();
+        int[] scans = {0};
+        int[] singleReads = {0};
+        BlockingBackend backend = new BlockingBackend() {
+            @Override public void forEachPlayerData(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+                scans[0]++;
+                PlayerDataModel first = new PlayerDataModel();
+                first.setLastKnownName("stored");
+                first.setBalance(10L);
+                consumer.accept(cachedId, first);
+                PlayerDataModel second = new PlayerDataModel();
+                second.setLastKnownName("offline");
+                second.setBalance(20L);
+                consumer.accept(offlineId, second);
+            }
+            @Override public PlayerDataModel loadPlayerData(UUID id) {
+                singleReads[0]++;
+                return new PlayerDataModel();
+            }
+            @Override public Set<UUID> listPlayerIds() {
+                throw new AssertionError("Bulk reports must not list then load every account");
+            }
+        };
+        storage = new StorageManager(backend);
+        assertEquals(1, scans[0]);
+        assertEquals(0, singleReads[0]);
+        assertEquals(cachedId, storage.resolvePlayerIdByName("stored"));
+        storage.getPlayerData(cachedId).setBalance(99L);
+        Map<UUID, Long> balances = new HashMap<>();
+        storage.forEachPlayerDataSnapshot((id, data) -> balances.put(id, data.getBalance()));
+        assertEquals(2, scans[0]);
+        assertEquals(1, singleReads[0]);
+        assertEquals(99L, balances.get(cachedId));
+        assertEquals(20L, balances.get(offlineId));
+    }
+
     private static class BlockingBackend implements StorageBackend {
 
         private static final Gson GSON = new Gson();

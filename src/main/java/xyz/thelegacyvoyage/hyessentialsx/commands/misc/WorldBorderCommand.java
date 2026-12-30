@@ -27,6 +27,9 @@ public final class WorldBorderCommand extends CommandBase {
         this.addSubCommand(new DisableCommand());
         this.addSubCommand(new SetCommand());
         this.addSubCommand(new CenterCommand());
+        addSubCommand(new Shape("round"));
+        addSubCommand(new Shape("square"));
+        addSubCommand(new Shape("corners"));
     }
 
     {
@@ -49,7 +52,33 @@ public final class WorldBorderCommand extends CommandBase {
         return true;
     }
 
+    private final class Shape extends CommandBase {
+        private final RequiredArg<java.util.List<String>> args;
+        Shape(String name) {
+            super(name,"Set border shape");
+            requireNoPermission();
+            args=withListRequiredArg("bounds","x z radius or x1 z1 x2 z2",ArgTypes.STRING);
+        }
+        protected void executeSync(CommandContext ctx) {
+            if (!hasAccess(ctx,"/worldborder")) return;
+            try {
+                var n=ctx.get(args).stream().mapToInt(Integer::parseInt).toArray();
+                if (getName().equals("corners")) {
+                    if (n.length!=4) throw new IllegalArgumentException();
+                    long dx=Math.abs((long)n[2]-n[0]), dz=Math.abs((long)n[3]-n[1]);
+                    if (dx!=dz || dx<2 || dx%2!=0) throw new IllegalArgumentException();
+                    worldBorderManager.shape(false,(int)(((long)n[0]+n[2])/2),(int)(((long)n[1]+n[3])/2),(int)(dx/2));
+                } else {
+                    if (n.length!=3 || n[2]<1) throw new IllegalArgumentException();
+                    worldBorderManager.shape(getName().equals("round"),n[0],n[1],n[2]);
+                }
+                sendStatus(ctx);
+            } catch (IllegalArgumentException e) { Messages.errKey(ctx,"border.usage",Map.of()); }
+        }
+    }
+
     private void sendStatus(@Nonnull CommandContext context) {
+        Messages.sendKey(context,"community.setting",Map.of("key","Shape","value",worldBorderManager.round()?"round":"square"));
         Messages.okKey(context, "worldborder.status", Map.of(
                 "state", worldBorderManager.isEnabled() ? "enabled" : "disabled",
                 "radius", String.valueOf(worldBorderManager.radius()),

@@ -13,7 +13,7 @@ import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 
 import javax.annotation.Nonnull;
 import java.io.File;
-import java.io.FileInputStream;
+import xyz.thelegacyvoyage.hyessentialsx.util.Log;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +28,11 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
     private static final String PERMISSION_NODE = "hyessentialsx.migrate";
     private static final DateTimeFormatter BACKUP_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss");
 
+    private int ipDays() {
+        return xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().getConfigManager().migrationIpDays();
+    }
+
+    private final StorageManager storage;
     private final MigrationManager migrationManager;
     private final Path dataFolder;
     private final RequiredArg<String> modArg;
@@ -36,12 +41,14 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
                              @Nonnull SpawnManager spawnManager,
                              @Nonnull Path dataFolder) {
         super("migrate", "Migrate data from other mods");
+        this.storage=storage;
         this.migrationManager = new MigrationManager(storage, spawnManager, dataFolder);
         this.dataFolder = dataFolder;
         this.setPermissionGroups();
         CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.modArg = withRequiredArg("mod", "Mod to migrate from", ArgTypes.STRING);
         this.addUsageVariant(new MigrateMergeCommand());
+        this.addSubCommand(new Preview());
     }
 
     @Override
@@ -86,6 +93,7 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
         )));
 
         Messages.warnKey(context, "migrate.backup.start", java.util.Map.of());
+        storage.flush();
         Path backup = createBackup();
         if (backup != null) {
             Messages.okKey(context, "migrate.backup.created", java.util.Map.of(
@@ -93,9 +101,10 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
             ));
         } else {
             Messages.warnKey(context, "migrate.backup.failed", java.util.Map.of());
+            return CompletableFuture.completedFuture(null);
         }
 
-        ModMigration.MigrationResult result = migrationManager.migrate(mod, merge);
+        ModMigration.MigrationResult result = migrationManager.migrate(mod,merge,false,ipDays());
         if (result.isSuccess()) {
             Messages.okKey(context, "migrate.success", java.util.Map.of());
             Messages.send(context, Messages.tr(null, "migrate.summary", java.util.Map.of(
@@ -122,6 +131,29 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
         }
 
         return CompletableFuture.completedFuture(null);
+    }
+
+    private final class Preview extends AbstractAsyncCommand {
+        private final RequiredArg<String> source;
+        Preview() {
+            super("preview","Preview a merge without saving changes");
+            source=withRequiredArg("mod","Source mod",ArgTypes.STRING);
+            CommandPermissionUtil.apply(this,PERMISSION_NODE);
+        }
+        @Override protected CompletableFuture<Void> executeAsync(CommandContext ctx) {
+            if (!CommandPermissionUtil.hasPermission(ctx.sender(),PERMISSION_NODE)) {
+                Messages.noPerm(ctx,"/hex migrate preview"); return CompletableFuture.completedFuture(null);
+            }
+            var mod=MigrationManager.ModType.fromName(ctx.get(source));
+            if (mod==null) Messages.errKey(ctx,"migrate.invalid_mod",java.util.Map.of("mods",MigrationManager.ModType.supportedNames()));
+            else {
+                var result=migrationManager.migrate(mod,true,true,ipDays());
+                if (result.isSuccess()) Messages.send(ctx,result.getSummary());
+                else Messages.errKey(ctx,"migrate.failed",java.util.Map.of("error",String.valueOf(result.getErrorMessage())));
+                result.getNotices().forEach(n -> Messages.warn(ctx,n));
+            }
+            return CompletableFuture.completedFuture(null);
+        }
     }
 
     private final class MigrateMergeCommand extends AbstractAsyncCommand {
@@ -164,37 +196,50 @@ public final class MigrateSubCommand extends AbstractAsyncCommand {
             Path backupDir = parent.resolve("HyEssentialsX-Backups");
             Files.createDirectories(backupDir);
             String timestamp = LocalDateTime.now().format(BACKUP_FORMAT);
-            Path backupFile = backupDir.resolve("HyEssentialsX-Backup_" + timestamp + ".zip");
-            try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(backupFile))) {
-                zipDirectory(dataFolder.toFile(), dataFolder.getFileName().toString(), zos);
+            Path backupFile = backupDir.resolve("HyEssentialsX-Backup_" + timestamp + "-" + java.util.UUID.randomUUID() + ".zip");
+            Path partial = Files.createTempFile(backupDir,"migration-", ".partial");
+            try {
+                Path snapshot = Files.createTempFile(backupDir,"snapshot-", ".db");
+                try {
+                    storage.requireMigrationStorage();
+                    Path database = storage.snapshotSqlite(dataFolder,snapshot);
+                    try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(partial))) {
+                        zipDirectory(dataFolder.toFile(), "HyEssentialsX", zos, database);
+                        if (database != null) {
+                            Path relative = dataFolder.toAbsolutePath().normalize().relativize(database);
+                            zos.putNextEntry(new ZipEntry("HyEssentialsX/" + relative.toString().replace(File.separatorChar,'/')));
+                            Files.copy(snapshot,zos);
+                            zos.closeEntry();
+                        }
+                    }
+                } finally {
+                    Files.deleteIfExists(snapshot);
+                }
+                return Files.move(partial,backupFile);
+            } finally {
+                Files.deleteIfExists(partial);
             }
-            return backupFile;
         } catch (Exception e) {
+            Log.error("Migration backup failed",e);
             return null;
         }
     }
 
-    private void zipDirectory(@Nonnull File dir, @Nonnull String baseName, @Nonnull ZipOutputStream zos)
-            throws IOException {
+    private void zipDirectory(File dir, String baseName, ZipOutputStream zos, Path database) throws IOException {
         File[] files = dir.listFiles();
-        if (files == null) {
-            return;
-        }
+        if (files == null) throw new IOException("Cannot read backup source");
         for (File file : files) {
+            Path path = file.toPath().toAbsolutePath().normalize();
+            if (Files.isSymbolicLink(path)) throw new IOException("Linked file in backup source");
+            if (database != null && (database.equals(path) || path.equals(Path.of(database+"-wal"))
+                    || path.equals(Path.of(database+"-shm")) || path.equals(Path.of(database+"-journal")))) continue;
             if (file.isDirectory()) {
-                zipDirectory(file, baseName + "/" + file.getName(), zos);
+                zipDirectory(file, baseName + "/" + file.getName(), zos, database);
                 continue;
             }
-            try (FileInputStream fis = new FileInputStream(file)) {
-                ZipEntry entry = new ZipEntry(baseName + "/" + file.getName());
-                zos.putNextEntry(entry);
-                byte[] buffer = new byte[1024];
-                int length;
-                while ((length = fis.read(buffer)) >= 0) {
-                    zos.write(buffer, 0, length);
-                }
-                zos.closeEntry();
-            }
+            zos.putNextEntry(new ZipEntry(baseName + "/" + file.getName()));
+            Files.copy(path,zos);
+            zos.closeEntry();
         }
     }
 }

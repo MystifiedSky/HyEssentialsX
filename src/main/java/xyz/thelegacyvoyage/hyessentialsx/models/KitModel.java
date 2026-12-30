@@ -9,6 +9,17 @@ public final class KitModel {
 
     private String name;
     private int cooldownSeconds;
+    private java.util.Map<String,Integer> cooldownByPermission=java.util.Map.of();
+    private List<String> claimCommands=List.of();
+    public java.util.Map<String,Integer> cooldownByPermission() {
+        return cooldownByPermission==null?java.util.Map.of():cooldownByPermission;
+    }
+    public List<String> claimCommands() { return claimCommands==null?List.of():claimCommands; }
+    public KitModel copyPolicy(KitModel other) {
+        cooldownByPermission=other.cooldownByPermission();
+        claimCommands=other.claimCommands();
+        return this;
+    }
     private int maxUses;
     private int sortOrder;
     private List<KitItemModel> items = new ArrayList<>();

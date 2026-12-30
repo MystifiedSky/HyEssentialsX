@@ -37,20 +37,28 @@ public final class KickAllCommand extends CommandBase {
             return;
         }
         PlayerRef actor = CommandSenderUtil.resolvePlayer(context);
-        String reason = String.join(" ", context.get(reasonArg)).trim();
+        var args=context.get(reasonArg);
+        boolean scoped=!args.isEmpty() && args.getFirst().equalsIgnoreCase("world");
+        var world=scoped && args.size()>1?Universe.get().getWorld(args.get(1)):null;
+        if (scoped && world==null) { Messages.errKey(context,"error.world_not_loaded",Map.of()); return; }
+        boolean preview=scoped && (args.size()<4 || !args.get(2).equalsIgnoreCase("confirm"));
+        String reason=preview?"":String.join(" ",args.subList(scoped?3:0,args.size())).trim();
         if (reason.isBlank()) {
             reason = "Kicked by staff.";
         }
         int count = 0;
         for (PlayerRef target : Universe.get().getPlayers()) {
             if (target == null) continue;
+            if (scoped && (target.getWorldUuid()==null || Universe.get().getWorld(target.getWorldUuid())!=world
+                    || CommandPermissionUtil.hasPermission(target,"hyessentialsx.kickall.bypass"))) continue;
             if (actor != null && actor.getUuid().equals(target.getUuid())) continue;
+            if (preview) { count++; continue; }
             try {
                 target.getPacketHandler().disconnect(Messages.m(reason));
                 count++;
             } catch (Exception ignored) {
             }
         }
-        Messages.okKey(context, "kickall.done", Map.of("count", String.valueOf(count)));
+        Messages.okKey(context, preview?"kickall.preview":"kickall.done", Map.of("count", String.valueOf(count)));
     }
 }

@@ -127,7 +127,9 @@ public final class FlyCommand extends AbstractPlayerCommand {
             return;
         }
         int safeMinutes = Math.max(1, minutes);
-        long price = Math.max(0L, config.getFlightCostPerMinute()) * safeMinutes;
+        long unit=Math.max(0L,config.getFlightCostPerMinute());
+        if (unit>Long.MAX_VALUE/safeMinutes) { Messages.errKey(context,"economy.invalid_amount",java.util.Map.of()); return; }
+        long price=unit*safeMinutes;
         if (price > 0L) {
             if (!economy.isEnabled()) {
                 Messages.errKey(context, "economy.disabled", java.util.Map.of());

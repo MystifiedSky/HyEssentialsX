@@ -31,6 +31,17 @@ public final class ShopTradeQuantityUtil {
         return Math.max(1, maxQuantity);
     }
 
+    public static boolean canScale(ShopTradeModel trade, int quantity) {
+        if (quantity < 1 || trade.getMoneyCost() > Long.MAX_VALUE / quantity) return false;
+        for (var items : List.of(trade.getCostItems(),trade.getRewardItems())) {
+            for (var item : items) {
+                if (item == null || item.getQuantity() < 1 || item.getQuantity() > Integer.MAX_VALUE / quantity)
+                    return false;
+            }
+        }
+        return true;
+    }
+
     @Nonnull
     public static ShopTradeModel scaleTrade(@Nonnull ShopTradeModel trade, int quantity) {
         ShopTradeModel scaled = new ShopTradeModel(trade.getId());

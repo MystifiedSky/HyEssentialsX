@@ -88,7 +88,7 @@ public final class PaycheckManager {
             if (ref == null) continue;
             UUID uuid = ref.getUuid();
             PlayerDataModel data = storage.getPlayerData(uuid);
-            long playtimeSeconds = playtime.getPlaytimeSeconds(uuid);
+            long playtimeSeconds = playtime.rewardSeconds(uuid);
             long last = data.getLastPaycheckPlaytimeSeconds();
             if (last <= 0L) {
                 // Missing playtime checkpoint: seed it to avoid free paychecks on update/older data.
@@ -117,7 +117,8 @@ public final class PaycheckManager {
                 storage.savePlayerDataAsync(uuid, data);
                 continue;
             }
-            economy.deposit(uuid, amount);
+            if (!economy.tryDeposit(uuid, amount)) continue;
+            economy.flow(uuid,"CREATE_PAYCHECK",amount);
             data.setLastPaycheckPlaytimeSeconds(nextPaycheckAt);
             data.setLastPaycheckAt(System.currentTimeMillis());
             storage.savePlayerDataAsync(uuid, data);

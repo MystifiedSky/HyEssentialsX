@@ -87,8 +87,10 @@ public final class NicknameManager {
         return nickname != null && !nickname.isBlank();
     }
 
+    private AfkManager afk;
+    public void afk(AfkManager manager) { afk=manager; }
     public void applyDisplayName(@Nonnull PlayerRef player) {
-        String display = displayName(player);
+        String display = displayName(player)+(afk!=null && afk.isAfk(player.getUuid())?" [AFK]":"");
         World world = resolveWorld(player);
         if (world == null) {
             return;
@@ -278,7 +280,7 @@ public final class NicknameManager {
     @Nonnull
     private String safeName(@Nonnull PlayerDataModel data) {
         String name = data.getLastKnownName();
-        return name == null || name.isBlank() ? Messages.tr(null, "unknown", java.util.Map.of()) : name;
+        return name == null || name.isBlank() ? Messages.tr(null, "info.unknown", java.util.Map.of()) : name;
     }
 
     public record Match(@Nonnull UUID uuid, @Nonnull String realName, @Nullable String nickname, boolean matchedNickname) {

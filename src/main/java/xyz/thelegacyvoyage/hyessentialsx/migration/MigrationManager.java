@@ -73,6 +73,14 @@ public final class MigrationManager {
 
     @Nonnull
     public ModMigration.MigrationResult migrate(@Nonnull ModType mod, boolean merge) {
+        return migrate(mod, merge, false);
+    }
+
+    public ModMigration.MigrationResult migrate(ModType mod, boolean merge, boolean preview) {
+        return migrate(mod,merge,preview,0);
+    }
+
+    public synchronized ModMigration.MigrationResult migrate(ModType mod, boolean merge, boolean preview,int days) {
         Path sourceDir = resolveSourceDir(mod);
         ModMigration.MigrationResult result = new ModMigration.MigrationResult(mod.getDisplayName());
 
@@ -93,23 +101,50 @@ public final class MigrationManager {
             List<WarpModel> warps = safeList(migration.migrateWarps());
             List<ModMigration.HomeEntry> homes = safeList(migration.migrateHomes());
             List<SpawnModel> spawns = safeList(migration.migrateSpawns());
-            int kits = migration.migrateKits();
+            var notices=new java.util.ArrayList<String>();
+            var kits=KitImport.read(sourceDir,mod,notices);
+            var accepted=kits.stream().filter(k -> !merge || storage.getKit(k.getName())==null).toList();
+            if (accepted.size()<kits.size()) notices.add("Existing kits skipped: "+(kits.size()-accepted.size()));
+            notices.forEach(result::addNotice);
             List<ModMigration.UserEntry> users = safeList(migration.migrateUsers());
 
             result.setWarpsCount(warps.size());
             result.setHomesCount(homes.size());
             result.setSpawnsCount(spawns.size());
-            result.setKitsCount(kits);
+            result.setKitsCount(accepted.size());
             result.setUsersCount(users.size());
+            int skipped=0;
+            for (var u:users) if (u.extras!=null) skipped+=u.extras.apply(u.getPlayerId(),new PlayerDataModel(),days);
+            result.addNotice("IP import window (days, 0 disables): "+days+". Invalid or excluded extra fields: "+skipped);
+            if (migration instanceof EssentialsPlusMigration) result.addNotice("Plus balances are rounded to the nearest whole unit.");
+            if (preview) {
+                long conflicts=warps.stream().filter(w -> storage.getWarp(w.getName())!=null).count();
+                var ids=storage.listPlayerIds();
+                result.addNotice("Preview only. Existing warps: "+conflicts+", existing accounts: "+
+                        users.stream().filter(u -> ids.contains(u.getPlayerId())).count());
+                result.addNotice("Merge credits each source once per account. Review existing accounts before applying.");
+                users.stream().filter(u -> u.getBalance()!=null).limit(3).forEach(u ->
+                    result.addNotice("Converted balance (whole units): "+u.getBalance()));
+                result.setSuccess(true);
+                return result;
+            }
+            storage.requireMigrationStorage();
+            var targets = new java.util.HashSet<UUID>();
+            if (!merge && !homes.isEmpty()) targets.addAll(storage.listPlayerIds());
+            for (var home : homes) if (home != null) targets.add(home.getPlayerId());
+            for (var user : users) if (user != null) targets.add(user.getPlayerId());
+            for (var id : targets) {
+                if (id == null || !storage.isPlayerDataAvailable(id))
+                    throw new IllegalStateException("Cannot import into unreadable account " + id);
+            }
 
             applyWarps(warps, merge);
             applyHomes(homes, merge);
             applySpawns(spawns, merge);
-            applyUsers(users, merge);
+            applyUsers(users, merge,mod,days);
 
-            if (kits > 0) {
-                result.addNotice("Kits were detected but are not migrated automatically.");
-            }
+            for (var kit:accepted) storage.setKit(kit.getName(),kit);
+            storage.requireMigrationStorage();
 
             result.setSuccess(true);
         } catch (Exception e) {
@@ -246,7 +281,7 @@ public final class MigrationManager {
         }
     }
 
-    private void applyUsers(@Nonnull List<ModMigration.UserEntry> users, boolean merge) {
+    private void applyUsers(@Nonnull List<ModMigration.UserEntry> users, boolean merge,ModType mod,int days) {
         if (users.isEmpty()) {
             return;
         }
@@ -269,8 +304,11 @@ public final class MigrationManager {
                 data.setLastKnownName(entry.getName().trim());
             }
             Long balance = entry.getBalance();
-            if (balance != null) {
+            if (entry.extras!=null) entry.extras.apply(uuid,data,days);
+            String imported="import.balance."+mod.name();
+            if (balance != null && (!merge || data.preference(imported,"").isEmpty())) {
                 applyImportedBalance(data, balance, merge);
+                data.preferenceSet(imported,Long.toString(balance));
             }
             Long lastSeen = entry.getLastSeenAt();
             if (lastSeen != null && lastSeen > 0) {

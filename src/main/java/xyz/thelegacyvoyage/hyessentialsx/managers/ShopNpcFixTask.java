@@ -19,11 +19,9 @@ import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.components.NPCComponent;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopNpcModel;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopModel;
 import xyz.thelegacyvoyage.hyessentialsx.util.Log;
-import xyz.thelegacyvoyage.hyessentialsx.util.ServerCompatUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcEntityUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcNameplateUtil;
 
@@ -131,7 +129,7 @@ public final class ShopNpcFixTask {
             }
         }
         for (NpcFixTarget target : targets) {
-            applyFixes(world, store, target.ref, target.npc, target.loc);
+            applyFixes(store, target.ref, target.loc);
         }
         removeLegacyShopInteractionOverrides(store);
         removeOrphanedShopNpcEntities(store, knownIds, shopNames, protectedRefs);
@@ -142,29 +140,28 @@ public final class ShopNpcFixTask {
                                @Nonnull ShopNpcModel loc,
                                @Nonnull java.util.Set<Ref<EntityStore>> protectedRefs,
                                @Nonnull Queue<NpcFixTarget> targets) {
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc == null) {
                     return;
                 }
-                if (!matchesStoredShopNpc(store, ref, npc, npcUuid, loc)) {
+                if (!matchesStoredShopNpc(store, ref, npcUuid, loc)) {
                     return;
                 }
                 if (protectedRefs.add(ref)) {
-                    targets.add(new NpcFixTarget(ref, npc, loc));
+                    targets.add(new NpcFixTarget(ref, loc));
                 }
             } catch (Exception ignored) {
             }
         });
     }
 
-    private void applyFixes(@Nonnull World world,
-                            @Nonnull Store<EntityStore> store,
+    private void applyFixes(@Nonnull Store<EntityStore> store,
                             @Nonnull Ref<EntityStore> npcRef,
-                            @Nonnull NPCEntity npc,
                             @Nonnull ShopNpcModel loc) {
+        if (!npcRef.isValid()) return;
         try {
             if (store.getComponent(npcRef, Invulnerable.getComponentType()) == null) {
                 store.addComponent(npcRef, Invulnerable.getComponentType(), Invulnerable.INSTANCE);
@@ -204,7 +201,7 @@ public final class ShopNpcFixTask {
             if (transform != null && transform.getRotation() != null) {
                 component.setLeashHeading(transform.getRotation().yaw());
             }
-            refreshStoredNpcId(npc, loc);
+            refreshStoredNpcId(store, npcRef, loc);
             ShopNpcInteractionRegistry.applyNpcInteractions(store, npcRef);
         } catch (Exception ignored) {
         }
@@ -218,16 +215,16 @@ public final class ShopNpcFixTask {
             return;
         }
         Queue<Ref<EntityStore>> toRemove = new ConcurrentLinkedQueue<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
                 if (protectedRefs.contains(ref)) {
                     return;
                 }
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc == null) return;
 
-                UUID currentId = ServerCompatUtil.getUuid(npc);
+                UUID currentId = ShopNpcEntityUtil.getNpcUuid(store, ref);
                 if (currentId != null && knownIds.contains(currentId)) {
                     return;
                 }
@@ -257,7 +254,7 @@ public final class ShopNpcFixTask {
     }
 
     private void removeLegacyShopInteractionOverrides(@Nonnull Store<EntityStore> store) {
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
                 Interactions interactions = store.getComponent(ref, Interactions.getComponentType());
@@ -295,12 +292,11 @@ public final class ShopNpcFixTask {
 
     private boolean matchesStoredShopNpc(@Nonnull Store<EntityStore> store,
                                          @Nonnull Ref<EntityStore> ref,
-                                         @Nonnull NPCEntity npc,
                                          UUID npcUuid,
                                          @Nonnull ShopNpcModel loc) {
         if (npcUuid != null) {
             try {
-                if (npcUuid.equals(ServerCompatUtil.getUuid(npc))) {
+                if (npcUuid.equals(ShopNpcEntityUtil.getNpcUuid(store, ref))) {
                     return true;
                 }
             } catch (Exception ignored) {
@@ -343,9 +339,11 @@ public final class ShopNpcFixTask {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    private void refreshStoredNpcId(@Nonnull NPCEntity npc, @Nonnull ShopNpcModel loc) {
+    private void refreshStoredNpcId(@Nonnull Store<EntityStore> store,
+                                    @Nonnull Ref<EntityStore> ref,
+                                    @Nonnull ShopNpcModel loc) {
         try {
-            UUID currentId = ServerCompatUtil.getUuid(npc);
+            UUID currentId = ShopNpcEntityUtil.getNpcUuid(store, ref);
             if (currentId == null || loc.getNpcId().equalsIgnoreCase(currentId.toString())) {
                 return;
             }
@@ -359,18 +357,5 @@ public final class ShopNpcFixTask {
         }
     }
 
-    private static final class NpcFixTarget {
-        private final Ref<EntityStore> ref;
-        private final NPCEntity npc;
-        private final ShopNpcModel loc;
-
-        private NpcFixTarget(@Nonnull Ref<EntityStore> ref,
-                             @Nonnull NPCEntity npc,
-                             @Nonnull ShopNpcModel loc) {
-            this.ref = ref;
-            this.npc = npc;
-            this.loc = loc;
-        }
-    }
+    private record NpcFixTarget(@Nonnull Ref<EntityStore> ref, @Nonnull ShopNpcModel loc) {}
 }
-

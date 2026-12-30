@@ -26,11 +26,13 @@ public final class AdminChatCommand extends AbstractPlayerCommand {
 
     private final AdminChatManager adminChatManager;
     private final ConfigManager config;
+    private final xyz.thelegacyvoyage.hyessentialsx.managers.MuteManager mutes;
 
-    public AdminChatCommand(@Nonnull AdminChatManager adminChatManager, @Nonnull ConfigManager config) {
+    public AdminChatCommand(@Nonnull AdminChatManager adminChatManager, @Nonnull ConfigManager config, xyz.thelegacyvoyage.hyessentialsx.managers.MuteManager mutes) {
         super("adminchat", "Sends admin message");
         this.adminChatManager = adminChatManager;
         this.config = config;
+        this.mutes = mutes;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.addAliases(new String[]{"a"});
@@ -105,6 +107,10 @@ public final class AdminChatCommand extends AbstractPlayerCommand {
             }
             if (!config.isAdminChatEnabled()) {
                 Messages.errKey(context, "adminchat.disabled", Map.of());
+                return;
+            }
+            if (mutes.isMuted(playerRef.getUuid())) {
+                Messages.errKey(context, "mute.blocked", Map.of());
                 return;
             }
             List<String> parts = context.get(msgArg);

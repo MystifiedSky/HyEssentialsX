@@ -176,26 +176,21 @@ public final class WarpsUI extends InteractiveCustomUIPage<WarpsUI.UIEventData> 
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.WARP),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.warp(playerRef,()->TeleportationUtil.teleportToLocation(
                                 buffer,
                                 ref,
                                 warp.getWorldName(),
                                 warp.x(), warp.y(), warp.z(),
                                 warp.yaw(), warp.pitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(playerRef, err);
-                            return;
-                        }
+                        ))) return;
                         if (startWorldName != null) {
-                            backManager.recordLocation(
+                            backManager.recordLocation("warp",
                                     playerRef.getUuid(),
                                     startWorldName,
                                     startPos.x(), startPos.y(), startPos.z(),
                                     startYaw, startPitch
                             );
                         }
-                        cooldowns.apply(playerRef, CooldownKeys.WARP);
                         Messages.sendPrefixedKey(playerRef, "teleport.success.warp", Map.of("warp", displayWarpName));
                     }
             );
@@ -203,37 +198,16 @@ public final class WarpsUI extends InteractiveCustomUIPage<WarpsUI.UIEventData> 
             return;
         }
 
-        com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
-        if (transform != null && transform.getPosition() != null) {
-            String worldName = resolveWorldName(store);
-            if (worldName != null) {
-                com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-                float startYaw = (rot != null) ? rot.y() : 0f;
-                float startPitch = (rot != null) ? rot.x() : 0f;
-                backManager.recordLocation(
-                        playerRef.getUuid(),
-                        worldName,
-                        transform.getPosition().x(),
-                        transform.getPosition().y(),
-                        transform.getPosition().z(),
-                        startYaw, startPitch
-                );
-            }
-        }
+        Runnable recordOrigin = backManager.capture("warp", playerRef, resolveWorldName(store));
 
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.warp(playerRef,()->TeleportationUtil.teleportToLocation(
                 store,
                 ref,
                 warp.getWorldName(),
                 warp.x(), warp.y(), warp.z(),
                 warp.yaw(), warp.pitch()
-        );
-        if (err != null) {
-            Messages.sendPrefixed(playerRef, err);
-            return;
-        }
-
-        cooldowns.apply(playerRef, CooldownKeys.WARP);
+        ))) return;
+        recordOrigin.run();
         Messages.sendPrefixedKey(playerRef, "teleport.success.warp", Map.of("warp", displayWarpName));
     }
 

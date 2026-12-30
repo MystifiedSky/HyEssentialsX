@@ -27,10 +27,19 @@ public class HyEssentialsXPluginCommand extends AbstractCommandCollection {
                                       @Nonnull LanguageManager languageManager,
                                       @Nonnull AdminCommandCenterContext dashboardContext) {
         super("hyessentialsx", "HyEssentialsX plugin commands");
-        this.addAliases(new String[]{"essentials", "ess"});
+        this.addAliases(new String[]{"essentials", "ess", "hex"});
 
         // Add subcommands
         this.addSubCommand(new HelpSubCommand());
+        for (String action:java.util.List.of("explain","doctor","policy","groups","modules","routes")) {
+            addSubCommand(new com.hypixel.hytale.server.core.command.system.basecommands.CommandBase(action,"Server diagnostics") {
+                { requireNoPermission(); setAllowsExtraArguments(true);
+                  xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this,"hyessentialsx."+action); }
+                protected void executeSync(com.hypixel.hytale.server.core.command.system.CommandContext ctx) {
+                    xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().directory().admin(ctx,action);
+                }
+            });
+        }
         this.addSubCommand(new InfoSubCommand());
         this.addSubCommand(new ReloadSubCommand());
         this.addSubCommand(new UISubCommand(dashboardContext));

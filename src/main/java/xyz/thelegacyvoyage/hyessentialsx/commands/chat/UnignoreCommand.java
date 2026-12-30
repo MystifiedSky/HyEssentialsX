@@ -24,7 +24,7 @@ public final class UnignoreCommand extends AbstractPlayerCommand {
 
     private final IgnoreManager ignoreManager;
     private final CommandCooldownManager cooldowns;
-    private final RequiredArg<PlayerRef> targetArg;
+    private final RequiredArg<java.util.List<String>> targetArg;
 
     public UnignoreCommand(@Nonnull IgnoreManager ignoreManager,
                            @Nonnull CommandCooldownManager cooldowns) {
@@ -33,7 +33,7 @@ public final class UnignoreCommand extends AbstractPlayerCommand {
         this.cooldowns = cooldowns;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
-        this.targetArg = withRequiredArg("player", "Target player", ArgTypes.PLAYER_REF);
+        this.targetArg = withListRequiredArg("player", "Name, UUID or list", ArgTypes.STRING);
     }
 
     {
@@ -54,12 +54,16 @@ public final class UnignoreCommand extends AbstractPlayerCommand {
             return;
         }
 
-        PlayerRef target = context.get(targetArg);
+        var args = context.get(targetArg);
+        if (args.isEmpty()) return;
+        String name = args.getFirst();
+        long minutes = 0;
+        var target = ignoreManager.resolve(name);
         if (target == null) {
             Messages.errKey(context, "player.not_found", Map.of());
             return;
         }
-        if (playerRef.getUuid().equals(target.getUuid())) {
+        if (playerRef.getUuid().equals(target)) {
             Messages.errKey(context, "ignore.self", Map.of());
             return;
         }
@@ -67,10 +71,10 @@ public final class UnignoreCommand extends AbstractPlayerCommand {
             return;
         }
 
-        if (ignoreManager.unignore(playerRef.getUuid(), target.getUuid())) {
-            Messages.okKey(context, "ignore.disabled", Map.of("player", target.getUsername()));
+        if (ignoreManager.unignore(playerRef.getUuid(), target)) {
+            Messages.okKey(context, "ignore.disabled", Map.of("player", name));
         } else {
-            Messages.warnKey(context, "ignore.not_ignoring", Map.of("player", target.getUsername()));
+            Messages.warnKey(context, "ignore.not_ignoring", Map.of("player", name));
         }
     }
 }

@@ -117,11 +117,15 @@ public class PlayerListener {
         }
 
         boolean firstJoin = isFirstJoin(player);
+        xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().community().greet(player,"join",worldName,firstJoin);
         if (firstJoin) {
             pendingFirstJoinRoutes.add(player.getUuid());
         }
         if (firstJoin && config.isWelcomeEnabled()) {
             sendWelcome(player, playerName);
+            var guide=xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().directory().registered("welcome");
+            if (guide!=null && xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(player,"hyessentialsx.welcome"))
+                Messages.sendPrefixedKey(player,"welcome.guide",java.util.Map.of("name",guide));
         }
 
         if (config.isJoinQuitEnabled()) {
@@ -159,6 +163,7 @@ public class PlayerListener {
             Store<com.hypixel.hytale.server.core.universe.world.storage.EntityStore> store = ref.getStore();
             PlayerRef player = store.getComponent(ref, PlayerRef.getComponentType());
             if (player == null) return;
+            xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().community().greet(player,"world",world.getName(),pendingFirstJoinRoutes.contains(player.getUuid()));
             applyJoinRoute(store, ref, player, world);
             HiddenPlayersManager hidden = player.getHiddenPlayersManager();
             if (hidden == null) return;
@@ -178,6 +183,7 @@ public class PlayerListener {
         String playerName = event.getPlayerRef() != null ? event.getPlayerRef().getUsername() : "Unknown";
         if (event.getPlayerRef() != null) {
             pendingFirstJoinRoutes.remove(event.getPlayerRef().getUuid());
+            xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().community().depart(event.getPlayerRef().getUuid());
         }
 
         LOGGER.at(Level.INFO).log("[HyEssentialsX] Player %s disconnected", playerName);

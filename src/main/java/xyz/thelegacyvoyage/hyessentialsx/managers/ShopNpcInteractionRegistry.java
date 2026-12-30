@@ -24,7 +24,6 @@ import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.components.NPCComponent;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopNpcModel;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopModel;
@@ -35,7 +34,7 @@ import xyz.thelegacyvoyage.hyessentialsx.util.ConfigManager;
 import xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.Log;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
-import xyz.thelegacyvoyage.hyessentialsx.util.ServerCompatUtil;
+import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcEntityUtil;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -137,7 +136,7 @@ public final class ShopNpcInteractionRegistry {
         if (targetRef == null) {
             return null;
         }
-        NPCEntity npc = store.getComponent(targetRef, NPCEntity.getComponentType());
+        NPCComponent npc = store.getComponent(targetRef, NPCComponent.getComponentType());
         if (npc == null) {
             return null;
         }
@@ -177,7 +176,7 @@ public final class ShopNpcInteractionRegistry {
                                                  @Nonnull Store<EntityStore> store,
                                                  @Nonnull PlayerRef playerRef,
                                                  @Nonnull Ref<EntityStore> targetRef) {
-        NPCEntity npc = store.getComponent(targetRef, NPCEntity.getComponentType());
+        NPCComponent npc = store.getComponent(targetRef, NPCComponent.getComponentType());
         if (npc == null) {
             return null;
         }
@@ -246,8 +245,8 @@ public final class ShopNpcInteractionRegistry {
     @Nullable
     private static ShopModel resolveShopForNpc(@Nonnull Store<EntityStore> store,
                                                @Nonnull Ref<EntityStore> npcRef,
-                                               @Nonnull NPCEntity npc) {
-        java.util.UUID npcUuid = ServerCompatUtil.getUuid(npc);
+                                               @Nonnull NPCComponent npc) {
+        java.util.UUID npcUuid = ShopNpcEntityUtil.getNpcUuid(store, npcRef);
         if (npcUuid != null) {
             ShopModel byId = shopManager.findShopByNpcId(npcUuid.toString());
             if (byId != null) {
@@ -260,20 +259,14 @@ public final class ShopNpcInteractionRegistry {
     @Nullable
     private static ShopModel resolveShopForNpcFallback(@Nonnull Store<EntityStore> store,
                                                        @Nonnull Ref<EntityStore> npcRef,
-                                                       @Nonnull NPCEntity npc) {
+                                                       @Nonnull NPCComponent npc) {
         TransformComponent transform = store.getComponent(npcRef, TransformComponent.getComponentType());
         org.joml.Vector3d pos = transform != null ? transform.getPosition() : null;
         if (pos == null) {
-            try {
-                NPCComponent component = store.getComponent(npcRef, NPCComponent.getComponentType());
-                if (component != null) {
-                    pos = component.getLeashPoint();
-                }
-            } catch (Exception ignored) {
-            }
+            pos = npc.getLeashPoint();
         }
         String nameplate = getNameplate(store, npcRef);
-        String worldName = npc.getWorld() != null ? npc.getWorld().getName() : "";
+        String worldName = store.getExternalData().getWorld().getName();
         ShopModel best = null;
         double bestDistance = Double.MAX_VALUE;
         for (ShopNpcModel model : shopManager.listAllNpcs()) {
@@ -384,7 +377,7 @@ public final class ShopNpcInteractionRegistry {
             if (player == null) {
                 return false;
             }
-            NPCEntity npc = store.getComponent(targetRef, NPCEntity.getComponentType());
+            NPCComponent npc = store.getComponent(targetRef, NPCComponent.getComponentType());
             if (npc == null) {
                 return false;
             }

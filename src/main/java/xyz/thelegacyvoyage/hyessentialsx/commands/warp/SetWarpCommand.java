@@ -79,7 +79,7 @@ public final class SetWarpCommand extends AbstractPlayerCommand {
                 world.getName(),
                 pos.x(), pos.y(), pos.z(),
                 yaw, pitch
-        ));
+        ).createdBy(playerRef.getUsername()));
 
         Messages.okKey(context, "warp.set", java.util.Map.of("warp", name));
     }

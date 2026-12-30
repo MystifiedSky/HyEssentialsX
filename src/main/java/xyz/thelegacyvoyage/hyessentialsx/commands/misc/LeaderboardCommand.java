@@ -41,6 +41,35 @@ public final class LeaderboardCommand extends CommandBase {
         this.setPermissionGroups();
         CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.addAliases(new String[]{"leaderboards", "lb"});
+        this.addSubCommand(new CommandBase("season","Preview or archive a leaderboard") {
+            { setAllowsExtraArguments(true); requireNoPermission(); }
+            protected void executeSync(CommandContext ctx) {
+                if (!CommandPermissionUtil.hasPermission(ctx.sender(),"hyessentialsx.season")) { Messages.noPerm(ctx,"/leaderboard season"); return; }
+                var words=ctx.getInputString().strip().split("\\s+");
+                var selected=words.length>=4?LeaderboardDefinition.resolve(words[3]):null;
+                if (selected==null || !words[2].matches("[a-zA-Z0-9_-]{1,40}")) {
+                    Messages.errKey(ctx,"season.usage",Map.of()); return;
+                }
+                var ranking=stats.topPlayers(selected.category(),selected.stat(),100,LeaderboardUI.EXEMPT_PERMISSION);
+                int rank=0,index=0;
+                long last=-1;
+                for (var e:ranking) {
+                    index++;
+                    if (last!=e.value()) rank=index;
+                    last=e.value();
+                    if (rank<=10) Messages.send(ctx,rank+". "+e.playerName()+" "+e.value());
+                }
+                if (words.length==5 && words[4].equals("archive")) {
+                    try {
+                        var target=xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().archiveFolder();
+                        java.nio.file.Files.createDirectories(target);
+                        java.nio.file.Files.writeString(target.resolve(words[2]+"-"+selected.stat()+".json"),
+                            new com.google.gson.Gson().toJson(ranking),java.nio.file.StandardOpenOption.CREATE_NEW);
+                        Messages.okKey(ctx,"season.saved",Map.of());
+                    } catch (java.io.IOException ex) { Messages.errKey(ctx,"season.failed",Map.of()); }
+                }
+            }
+        });
         this.addUsageVariant(new LeaderboardStatCommand());
         this.addUsageVariant(new LeaderboardStatLimitCommand());
     }

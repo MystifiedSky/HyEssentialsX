@@ -60,6 +60,7 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
     @Nullable
     private final UiBackTarget backTarget;
     private ShopModel shop;
+    private final TradeOffers offers=new TradeOffers();
     private int page;
     private String search = "";
     private String filter = "all";
@@ -142,14 +143,17 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
             }
             case "buy" -> {
                 if (data.tradeIndex != null) {
-                    int idx = parseIndex(data.tradeIndex);
+                    if (!ref.isValid() || ref.getStore()!=store || playerRef.getReference()!=ref) return;
+                    int idx=offers.consume(shop,data.tradeIndex);
+                    if (idx<0) { refresh(ref,store); return; }
                     if (idx >= 0) {
                         int quantity = parseQuantity(data.quantity);
                         if (quantity < 0) {
+                            refresh(ref,store);
                             sendInvalidQuantity();
                             return;
                         }
-                        executeTrade(ref, store, idx, quantity);
+                        executeTrade(ref,store,idx,quantity,data.tradeIndex);
                         refresh(ref, store);
                     }
                 }
@@ -173,6 +177,7 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
                          @Nonnull UICommandBuilder cmd,
                          @Nonnull UIEventBuilder evt) {
         reloadShop();
+        offers.reset();
         cmd.set("#ShopTitle.Text", shop.getDisplayName());
         cmd.set("#WalletBalance.Text", economy.isEnabled() ? economy.formatAmount(economy.getBalance(playerRef.getUuid())) : "Disabled");
         cmd.set("#ShopSearchInput.Value", search);
@@ -362,7 +367,7 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
                     cardSelector + " #TradeButton",
                     new EventData()
                             .append("Action", "buy")
-                            .append("Trade", String.valueOf(view.index()))
+                            .append("Trade", offers.issue(shop,view.index()))
                             .append("Quantity", "1"),
                     false
             );
@@ -514,7 +519,7 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
                 cardSelector + " #" + buttonId,
                 new EventData()
                         .append("Action", "buy")
-                        .append("Trade", String.valueOf(tradeIndex))
+                        .append("Trade", offers.issue(shop,tradeIndex))
                         .append("Quantity", String.valueOf(Math.min(quantity, getMaxTradeQuantity()))),
                 false
         );
@@ -523,7 +528,14 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
     private void executeTrade(@Nonnull Ref<EntityStore> ref,
                               @Nonnull Store<EntityStore> store,
                               int tradeIndex,
-                              int quantity) {
+                              int quantity,String operation) {
+        String use=shop.getUsePermission();
+        if (!shop.isPlayerShop() || !config.isPlayerShopsEnabled() || shopManager.getShop(shop.getName())!=shop ||
+                !use.isBlank() && !CommandPermissionUtil.hasPermission(playerRef,use) &&
+                !(use.equals(ShopManager.DEFAULT_PLAYER_USE_PERMISSION) && CommandPermissionUtil.hasPermission(playerRef,"hyessentialsx.playershop"))) {
+            Messages.sendPrefixedKey(playerRef,"shop.trade.closed",java.util.Map.of());
+            return;
+        }
         if (tradeIndex < 0 || tradeIndex >= shop.getTrades().size()) return;
         ShopTradeModel trade = ShopTradeQuantityUtil.scaleTrade(shop.getTrades().get(tradeIndex), quantity);
         debugLog(() -> "Trade start player=" + String.valueOf(playerRef.getUsername())
@@ -584,320 +596,51 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
             return;
         }
 
-        if (trade.isMoneyTrade() && trade.isSellTrade()) {
-            debugLog(() -> "Money-sell begin cost=" + trade.getMoneyCost()
-                    + " ownerUuid=" + shop.getOwnerUuid()
-                    + " playerCostCounts=" + inventoryCountSummary(inventory, trade.getCostItems())
-                    + " storageCostCounts=" + containerCountSummary(containers, trade.getCostItems()));
-            if (!economy.isEnabled()) {
-                debugLog("Money-sell blocked: economy disabled.");
-                Messages.sendPrefixedKey(playerRef, "shop.trade.economy_disabled", java.util.Map.of());
-                return;
-            }
-            if (!hasOwnerFunds(trade.getMoneyCost())) {
-                debugLog(() -> {
-                    UUID owner = resolveOwnerUuid();
-                    long balance = owner != null ? economy.getBalance(owner) : -1L;
-                    return "Money-sell blocked: owner funds insufficient ownerUuid=" + shop.getOwnerUuid()
-                            + " resolved=" + owner + " balance=" + balance + " cost=" + trade.getMoneyCost();
-                });
-                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_funds", java.util.Map.of());
-                return;
-            }
-            if (!InventoryUtil.hasItems(inventory, trade.getCostItems())) {
-                debugLog(() -> "Money-sell blocked: player missing items playerCostCounts="
-                        + inventoryCountSummary(inventory, trade.getCostItems()));
-                Messages.sendPrefixedKey(playerRef, "shop.trade.missing_items", java.util.Map.of());
-                return;
-            }
-            if (!ShopContainerUtil.canAddItems(containers, trade.getCostItems())) {
-                debugLog("Money-sell blocked: shop storage full.");
-                Messages.sendPrefixedKey(playerRef, "shop.trade.storage_full", java.util.Map.of());
-                return;
-            }
-            if (!InventoryUtil.removeItems(inventory, trade.getCostItems())) {
-                debugLog("Money-sell failed: could not remove items from player inventory.");
-                Messages.sendPrefixedKey(playerRef, "shop.trade.remove_failed", java.util.Map.of());
-                return;
-            }
-            debugLog(() -> "Money-sell removed player items newPlayerCounts="
-                    + inventoryCountSummary(inventory, trade.getCostItems()));
-            if (!ShopContainerUtil.addItems(containers, trade.getCostItems())) {
-                debugLog("Money-sell failed: could not add items to shop storage.");
-                returnItemsToPlayer(inventory, player, trade.getCostItems());
-                Messages.sendPrefixedKey(playerRef, "shop.trade.storage_full", java.util.Map.of());
-                return;
-            }
-            debugLog(() -> "Money-sell added items to shop storage newStorageCounts="
-                    + containerCountSummary(containers, trade.getCostItems()));
-            if (!withdrawOwner(trade.getMoneyCost())) {
-                debugLog("Money-sell failed: owner withdraw failed after storage add.");
-                ShopContainerUtil.removeItemsById(containers, trade.getCostItems());
-                returnItemsToPlayer(inventory, player, trade.getCostItems());
-                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_funds", java.util.Map.of());
-                return;
-            }
-            debugLog(() -> {
-                UUID owner = resolveOwnerUuid();
-                long balance = owner != null ? economy.getBalance(owner) : -1L;
-                return "Money-sell owner withdrawn newOwnerBalance=" + balance;
-            });
-            economy.deposit(playerRef.getUuid(), trade.getMoneyCost());
-            debugLog(() -> "Money-sell player credited newPlayerBalance="
-                    + economy.getBalance(playerRef.getUuid()));
-            Messages.sendPrefixed(playerRef, formatTradeMessage(trade));
+        if (!storage.isShopStorageAvailable()) {
+            Messages.sendPrefixedKey(playerRef, "shop.trade.closed", java.util.Map.of());
             return;
         }
-
+        UUID owner = resolveOwnerUuid();
+        if (trade.isMoneyTrade() && (!economy.isEnabled() || owner == null
+                || !economy.isAvailable(owner) || !economy.isAvailable(playerRef.getUuid()))) {
+            Messages.sendPrefixedKey(playerRef, "shop.trade.payment_failed", java.util.Map.of());
+            return;
+        }
+        boolean sold = trade.isMoneyTrade() && trade.isSellTrade();
         if (trade.isMoneyTrade()) {
-            debugLog(() -> "Money-buy begin cost=" + trade.getMoneyCost()
-                    + " playerBalance=" + economy.getBalance(playerRef.getUuid())
-                    + " rewardItems=" + formatItems(trade.getRewardItems())
-                    + " storageRewardCounts=" + containerCountSummary(containers, trade.getRewardItems())
-                    + " playerRewardCounts=" + inventoryCountSummary(inventory, trade.getRewardItems()));
-            if (!economy.isEnabled()) {
-                debugLog("Money-buy blocked: economy disabled.");
-                Messages.sendPrefixedKey(playerRef, "shop.trade.economy_disabled", java.util.Map.of());
+            UUID payer = sold ? owner : playerRef.getUuid();
+            UUID recipient = sold ? playerRef.getUuid() : owner;
+            if (economy.getBalance(payer) < trade.getMoneyCost()) {
+                Messages.sendPrefixedKey(playerRef, sold ? "shop.trade.out_of_funds" : "shop.trade.insufficient_funds",
+                        java.util.Map.of());
                 return;
             }
-            long cost = trade.getMoneyCost();
-            if (economy.getBalance(playerRef.getUuid()) < cost) {
-                debugLog(() -> "Money-buy blocked: insufficient funds balance="
-                        + economy.getBalance(playerRef.getUuid()) + " cost=" + cost);
-                Messages.sendPrefixedKey(playerRef, "shop.trade.insufficient_funds", java.util.Map.of());
-                return;
-            }
-            if (!ShopContainerUtil.hasItems(containers, trade.getRewardItems())) {
-                debugLog(() -> "Money-buy blocked: out of stock storageRewardCounts="
-                        + containerCountSummary(containers, trade.getRewardItems()));
-                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
-                return;
-            }
-            if (!economy.withdraw(playerRef.getUuid(), cost)) {
-                debugLog("Money-buy failed: payment withdraw failed.");
+            if (payer.equals(recipient) || !economy.canCredit(recipient, trade.getMoneyCost())) {
                 Messages.sendPrefixedKey(playerRef, "shop.trade.payment_failed", java.util.Map.of());
                 return;
             }
-            debugLog(() -> "Money-buy payment withdrawn newPlayerBalance="
-                    + economy.getBalance(playerRef.getUuid()));
-            if (!ShopContainerUtil.removeItemsById(containers, trade.getRewardItems())) {
-                debugLog("Money-buy failed: could not remove items from storage after payment.");
-                economy.deposit(playerRef.getUuid(), cost);
-                Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
-                return;
-            }
-            debugLog(() -> "Money-buy removed items from storage newStorageRewardCounts="
-                    + containerCountSummary(containers, trade.getRewardItems()));
-            Map<String, Integer> beforeRewards = snapshotItemCounts(inventory, trade.getRewardItems());
-            List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow =
-                    InventoryUtil.addItemsWithOverflow(inventory, trade.getRewardItems());
-            boolean rewardsDelivered = overflow.isEmpty() && receivedExpectedItems(beforeRewards, inventory, trade.getRewardItems());
-            if (!rewardsDelivered) {
-                debugLog(() -> "Money-buy failed: reward delivery check failed overflowSize=" + overflow.size()
-                        + " expectedRewards=" + formatItems(trade.getRewardItems())
-                        + " beforeRewards=" + formatCountSummary(beforeRewards)
-                        + " afterRewards=" + inventoryCountSummary(inventory, trade.getRewardItems()));
-                rollbackAddedItems(inventory, beforeRewards);
-                if (!ShopContainerUtil.addItems(containers, trade.getRewardItems())) {
-                    Log.warn("Failed to restore shop items after inventory rollback for trade " + trade.getId());
-                }
-                economy.deposit(playerRef.getUuid(), cost);
-                debugLog(() -> "Money-buy rollback complete playerBalance=" + economy.getBalance(playerRef.getUuid())
-                        + " storageRewardCounts=" + containerCountSummary(containers, trade.getRewardItems()));
-                Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_full_canceled", java.util.Map.of());
-                return;
-            }
-            depositOwner(cost);
-            debugLog(() -> {
-                UUID owner = resolveOwnerUuid();
-                long balance = owner != null ? economy.getBalance(owner) : -1L;
-                return "Money-buy owner credited newOwnerBalance=" + balance;
-            });
-            Messages.sendPrefixed(playerRef, formatTradeMessage(trade));
-            return;
         }
-
-        debugLog(() -> "Barter begin costItems=" + formatItems(trade.getCostItems())
-                + " rewardItems=" + formatItems(trade.getRewardItems())
-                + " playerCostCounts=" + inventoryCountSummary(inventory, trade.getCostItems())
-                + " storageRewardCounts=" + containerCountSummary(containers, trade.getRewardItems()));
-        if (!InventoryUtil.hasItems(inventory, trade.getCostItems())) {
-            debugLog(() -> "Barter blocked: player missing items playerCostCounts="
-                    + inventoryCountSummary(inventory, trade.getCostItems()));
+        if ((!trade.isMoneyTrade() || sold) && !InventoryUtil.hasItems(inventory, trade.getCostItems())) {
             Messages.sendPrefixedKey(playerRef, "shop.trade.missing_items", java.util.Map.of());
             return;
         }
-        if (!ShopContainerUtil.hasItems(containers, trade.getRewardItems())) {
-            debugLog(() -> "Barter blocked: out of stock storageRewardCounts="
-                    + containerCountSummary(containers, trade.getRewardItems()));
+        if (!sold && !ShopContainerUtil.hasItems(containers, trade.getRewardItems())) {
             Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
             return;
         }
-        if (!ShopContainerUtil.canAddItems(containers, trade.getCostItems())) {
-            debugLog("Barter blocked: shop storage full for cost items.");
-            Messages.sendPrefixedKey(playerRef, "shop.trade.storage_full", java.util.Map.of());
-            return;
-        }
-        if (!InventoryUtil.removeItems(inventory, trade.getCostItems())) {
-            debugLog("Barter failed: could not remove cost items from player inventory.");
-            Messages.sendPrefixedKey(playerRef, "shop.trade.remove_failed", java.util.Map.of());
-            return;
-        }
-        debugLog(() -> "Barter removed player cost items newPlayerCostCounts="
-                + inventoryCountSummary(inventory, trade.getCostItems()));
-        if (!ShopContainerUtil.removeItemsById(containers, trade.getRewardItems())) {
-            debugLog("Barter failed: could not remove reward items from storage.");
-            returnItemsToPlayer(inventory, player, trade.getCostItems());
-            Messages.sendPrefixedKey(playerRef, "shop.trade.out_of_stock", java.util.Map.of());
-            return;
-        }
-        debugLog(() -> "Barter removed reward items from storage newStorageRewardCounts="
-                + containerCountSummary(containers, trade.getRewardItems()));
-        if (!ShopContainerUtil.addItems(containers, trade.getCostItems())) {
-            debugLog("Barter failed: could not add cost items to storage.");
-            ShopContainerUtil.addItems(containers, trade.getRewardItems());
-            returnItemsToPlayer(inventory, player, trade.getCostItems());
-            Messages.sendPrefixedKey(playerRef, "shop.trade.storage_full", java.util.Map.of());
-            return;
-        }
-        debugLog(() -> "Barter added cost items to storage newStorageCostCounts="
-                + containerCountSummary(containers, trade.getCostItems()));
-
-        Map<String, Integer> beforeRewards = snapshotItemCounts(inventory, trade.getRewardItems());
-        List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow =
-                InventoryUtil.addItemsWithOverflow(inventory, trade.getRewardItems());
-        boolean rewardsDelivered = overflow.isEmpty() && receivedExpectedItems(beforeRewards, inventory, trade.getRewardItems());
-        if (!rewardsDelivered) {
-            debugLog(() -> "Barter failed: reward delivery check failed overflowSize=" + overflow.size()
-                    + " expectedRewards=" + formatItems(trade.getRewardItems())
-                    + " beforeRewards=" + formatCountSummary(beforeRewards)
-                    + " afterRewards=" + inventoryCountSummary(inventory, trade.getRewardItems()));
-            rollbackAddedItems(inventory, beforeRewards);
-            if (!ShopContainerUtil.removeItemsById(containers, trade.getCostItems())) {
-                Log.warn("Failed to remove shop payment items after inventory rollback for trade " + trade.getId());
-            }
-            if (!ShopContainerUtil.addItems(containers, trade.getRewardItems())) {
-                Log.warn("Failed to restore shop items after inventory rollback for trade " + trade.getId());
-            }
-            returnItemsToPlayer(inventory, player, trade.getCostItems());
-            debugLog(() -> "Barter rollback complete storageRewardCounts="
-                    + containerCountSummary(containers, trade.getRewardItems())
-                    + " playerCostCounts=" + inventoryCountSummary(inventory, trade.getCostItems()));
+        boolean success = xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.exchange(
+                InventoryUtil.getCombinedInventory(inventory), ShopContainerUtil.combine(containers),
+                trade.isMoneyTrade() && !sold ? List.of() : trade.getCostItems(),
+                sold ? List.of() : trade.getRewardItems(),
+                () -> !trade.isMoneyTrade() || (sold
+                        ? economy.linkedTrade(owner,playerRef.getUuid(),trade.getMoneyCost(),operation)
+                        : economy.linkedTrade(playerRef.getUuid(),owner,trade.getMoneyCost(),operation)));
+        if (!success) {
             Messages.sendPrefixedKey(playerRef, "shop.trade.inventory_full_canceled", java.util.Map.of());
             return;
         }
-        debugLog(() -> "Barter complete newPlayerRewardCounts="
-                + inventoryCountSummary(inventory, trade.getRewardItems()));
         Messages.sendPrefixed(playerRef, formatTradeMessage(trade));
-    }
-
-    private void dropOverflow(@Nonnull Player player,
-                              @Nonnull List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow) {
-        debugLog(() -> "Dropping overflow stacks=" + overflow.size() + " items=" + stackSummary(overflow));
-        for (com.hypixel.hytale.server.core.inventory.ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            debugLog(() -> "Dropping overflow itemId=" + String.valueOf(stack.getItemId())
-                    + " qty=" + stack.getQuantity());
-            if (!tryDropItem(player, stack)) {
-                debugLog("Drop overflow failed, stopping remaining drops.");
-                return;
-            }
-        }
-    }
-
-    private boolean tryDropItem(@Nonnull Player player,
-                                @Nonnull com.hypixel.hytale.server.core.inventory.ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (var method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(stack.getClass())) continue;
-                try {
-                    method.invoke(player, stack);
-                    debugLog(() -> "Drop overflow succeeded using method=" + method.getName());
-                    return true;
-                } catch (Exception ex) {
-                    debugLog(() -> "Drop overflow failed using method=" + method.getName()
-                            + " error=" + ex.getClass().getSimpleName());
-                }
-            }
-        }
-        debugLog("Drop overflow failed: no compatible drop method.");
-        return false;
-    }
-
-    @Nonnull
-    private Map<String, Integer> snapshotItemCounts(@Nonnull Inventory inventory,
-                                                    @Nonnull List<ShopItemModel> items) {
-        Map<String, Integer> counts = new HashMap<>();
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String id = item.getItemId();
-            if (id == null || id.isBlank()) continue;
-            counts.computeIfAbsent(id, key -> InventoryUtil.countItem(inventory, key));
-        }
-        debugLog(() -> "Snapshot counts " + formatCountSummary(counts));
-        return counts;
-    }
-
-    private boolean receivedExpectedItems(@Nonnull Map<String, Integer> before,
-                                          @Nonnull Inventory inventory,
-                                          @Nonnull List<ShopItemModel> items) {
-        if (items.isEmpty()) return true;
-        Map<String, Integer> expected = new LinkedHashMap<>();
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String id = item.getItemId();
-            int qty = item.getQuantity();
-            if (id == null || id.isBlank() || qty <= 0) continue;
-            expected.merge(id, qty, Integer::sum);
-        }
-        for (Map.Entry<String, Integer> entry : expected.entrySet()) {
-            String id = entry.getKey();
-            int wanted = entry.getValue();
-            int previous = before.getOrDefault(id, 0);
-            int current = InventoryUtil.countItem(inventory, id);
-            if ((current - previous) < wanted) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private void rollbackAddedItems(@Nonnull Inventory inventory,
-                                    @Nonnull Map<String, Integer> before) {
-        List<ShopItemModel> added = new ArrayList<>();
-        for (Map.Entry<String, Integer> entry : before.entrySet()) {
-            String id = entry.getKey();
-            int previous = entry.getValue();
-            int current = InventoryUtil.countItem(inventory, id);
-            int delta = current - previous;
-            if (delta > 0) {
-                added.add(new ShopItemModel(id, delta));
-            }
-        }
-        if (added.isEmpty()) {
-            debugLog("Rollback: no items added to remove.");
-            return;
-        }
-        debugLog(() -> "Rollback removing added items=" + formatItems(added));
-        if (!InventoryUtil.removeItems(inventory, added)) {
-            Log.warn("Failed to remove rolled-back items from player inventory.");
-        }
-    }
-
-    private void returnItemsToPlayer(@Nonnull Inventory inventory,
-                                     @Nonnull Player player,
-                                     @Nonnull List<ShopItemModel> items) {
-        debugLog(() -> "Returning items to player items=" + formatItems(items));
-        List<com.hypixel.hytale.server.core.inventory.ItemStack> overflow =
-                InventoryUtil.addItemsWithOverflow(inventory, items);
-        debugLog(() -> "Return items overflow size=" + overflow.size()
-                + " items=" + stackSummary(overflow));
-        if (!overflow.isEmpty()) {
-            dropOverflow(player, overflow);
-        }
+        shopManager.stockAlert(shop,containers,false);
     }
 
     private void debugLog(@Nonnull String message) {
@@ -971,18 +714,6 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
         return economy.getBalance(owner) >= amount;
     }
 
-    private boolean withdrawOwner(long amount) {
-        UUID owner = resolveOwnerUuid();
-        if (owner == null) return false;
-        return economy.withdraw(owner, amount);
-    }
-
-    private void depositOwner(long amount) {
-        UUID owner = resolveOwnerUuid();
-        if (owner == null) return;
-        economy.deposit(owner, amount);
-    }
-
     @Nullable
     private UUID resolveOwnerUuid() {
         String raw = shop.getOwnerUuid();
@@ -991,14 +722,6 @@ public final class PlayerShopBrowseUI extends InteractiveCustomUIPage<PlayerShop
             return UUID.fromString(raw);
         } catch (IllegalArgumentException ignored) {
             return null;
-        }
-    }
-
-    private int parseIndex(@Nonnull String raw) {
-        try {
-            return Integer.parseInt(raw);
-        } catch (NumberFormatException ignored) {
-            return -1;
         }
     }
 

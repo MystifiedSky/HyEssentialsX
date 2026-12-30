@@ -74,6 +74,7 @@ public final class RespawnTeleportListener {
                 return;
             }
 
+            xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().community().greet(playerRef,"respawn",pending.getWorldName(),false);
             String err = TeleportationUtil.teleportToSpawn(buffer, chunk.getReferenceTo(index), pending);
             if (err != null) {
                 Log.warn("Deferred respawn teleport failed: " + err);

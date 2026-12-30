@@ -92,7 +92,7 @@ public final class ThruCommand extends AbstractPlayerCommand {
             com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
             float startYaw = (rot != null) ? rot.y() : 0f;
             float startPitch = (rot != null) ? rot.x() : 0f;
-            backManager.recordLocation(
+            backManager.recordLocation("teleport",
                     playerRef.getUuid(),
                     world.getName(),
                     transform.getPosition().x(),

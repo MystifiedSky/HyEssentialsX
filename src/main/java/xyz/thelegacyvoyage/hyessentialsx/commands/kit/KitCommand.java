@@ -43,6 +43,9 @@ public final class KitCommand extends AbstractPlayerCommand {
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
         this.addSubCommand(new KitAllCommand());
+        this.addSubCommand(new GiveKit());
+        addSubCommand(new Swap(false));
+        addSubCommand(new Swap(true));
         this.addUsageVariant(new ClaimKitCommand());
     }
 
@@ -85,6 +88,41 @@ public final class KitCommand extends AbstractPlayerCommand {
         Messages.send(context, Messages.tr(null, "kit.list", java.util.Map.of(
                 "kits", String.join(", ", kits)
         )));
+    }
+
+    private final class GiveKit extends com.hypixel.hytale.server.core.command.system.basecommands.CommandBase {
+        private final RequiredArg<PlayerRef> target;
+        private final RequiredArg<String> name;
+        GiveKit() {
+            super("give","Grant a kit without using a normal claim");
+            target=withRequiredArg("player","Recipient",ArgTypes.PLAYER_REF);
+            name=withRequiredArg("kit","Kit",ArgTypes.STRING);
+            xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this,"hyessentialsx.kit.give");
+        }
+        protected void executeSync(CommandContext ctx) {
+            if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),"hyessentialsx.kit.give")) {
+                Messages.noPerm(ctx,"/kit give"); return;
+            }
+            var p=ctx.get(target);
+            var kit=kitManager.getKit(ctx.get(name));
+            if (kit==null || !config.isKitsEnabled()) { Messages.errKey(ctx,"kit.not_found",java.util.Map.of()); return; }
+            var world=p==null?null:Universe.get().getWorld(p.getWorldUuid());
+            if (world==null) { Messages.errKey(ctx,"player.not_found",java.util.Map.of()); return; }
+            world.execute(() -> {
+                var ref=p.getReference();
+                if (ref==null || !ref.isValid() || ref.getStore()!=world.getEntityStore().getStore()) {
+                    Messages.errKey(ctx,"player.not_found",java.util.Map.of()); return;
+                }
+                var entity=ref.getStore().getComponent(ref,Player.getComponentType());
+                xyz.thelegacyvoyage.hyessentialsx.util.Log.info("Kit grant "+kit.getName()+" to "+p.getUuid()+" by "+ctx.sender().getUsername());
+                if (entity==null || !InventoryUtil.applyKit(entity.getInventory(),kit.getItems()).isEmpty()) {
+                    xyz.thelegacyvoyage.hyessentialsx.util.Log.warn("Kit grant rejected for "+p.getUuid()+" (inventory unavailable or full)");
+                    Messages.errKey(ctx,"kit.inventory_full",java.util.Map.of()); return;
+                }
+                Messages.sendPrefixedKey(p,"kit.claimed",java.util.Map.of("kit",kit.getName()));
+                Messages.okKey(ctx,"kit.granted",java.util.Map.of("kit",kit.getName(),"player",p.getUsername()));
+            });
+        }
     }
 
     private final class KitAllCommand extends AbstractPlayerCommand {
@@ -130,7 +168,8 @@ public final class KitCommand extends AbstractPlayerCommand {
                 if (targetPlayer == null || targetPlayer.getInventory() == null) continue;
                 List<ItemStack> overflow = InventoryUtil.applyKit(targetPlayer.getInventory(), kit.getItems());
                 if (!overflow.isEmpty()) {
-                    dropOverflow(target, targetPlayer, overflow);
+                    Messages.sendPrefixedKey(target, "kit.inventory_full", java.util.Map.of());
+                    continue;
                 }
                 Messages.sendPrefixedKey(target, "kit.claimed", java.util.Map.of("kit", kit.getName()));
                 count++;
@@ -139,6 +178,32 @@ public final class KitCommand extends AbstractPlayerCommand {
                     "kit", kit.getName(),
                     "count", String.valueOf(count)
             ));
+        }
+    }
+
+    private final class Swap extends AbstractPlayerCommand {
+        private final boolean restore;
+        Swap(boolean restore) {
+            super(restore?"restore":"loadout","Preview or swap a staff loadout");
+            this.restore=restore;
+            setAllowsExtraArguments(true);
+            requireNoPermission();
+            xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this,"hyessentialsx.kit.loadout");
+        }
+        @Override protected void execute(CommandContext ctx, Store<EntityStore> store, Ref<EntityStore> ref,PlayerRef p,World world) {
+            if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),"hyessentialsx.kit.loadout")) {
+                Messages.noPerm(ctx,"/kit loadout"); return;
+            }
+            var words=ctx.getInputString().strip().split("\\s+");
+            var kit=restore || words.length<3?null:kitManager.getKit(words[2]);
+            var player=store.getComponent(ref,Player.getComponentType());
+            if (player==null || !restore && (kit==null || kit.getItems().isEmpty())) { Messages.errKey(ctx,"kit.swap_failed",java.util.Map.of()); return; }
+            if (words.length!=(restore?3:4) || !words[words.length-1].equals("confirm")) {
+                Messages.sendKey(ctx,"kit.swap_preview",java.util.Map.of("count",""+InventoryUtil.snapshot(player.getInventory()).size(),
+                        "target",restore?"restore":kit.getName()+" ("+kit.getItems().size()+")")); return;
+            }
+            if (kitManager.swap(p.getUuid(),player,kit)) Messages.okKey(ctx,"kit.swap_ok",java.util.Map.of());
+            else Messages.errKey(ctx,"kit.swap_failed",java.util.Map.of());
         }
     }
 
@@ -195,9 +260,14 @@ public final class KitCommand extends AbstractPlayerCommand {
             return;
         }
 
+        if (!config.isKitsEnabled() || !ref.isValid() || ref.getStore()!=store || !kitManager.canDeliver(playerRef.getUuid(),kit)) {
+            Messages.sendPrefixedKey(playerRef,"kit.not_found",java.util.Map.of()); return;
+        }
         List<ItemStack> overflow = InventoryUtil.applyKit(inventory, kit.getItems());
         if (!overflow.isEmpty()) {
-            dropOverflow(playerRef, player, overflow);
+            boolean saved=kitManager.queue(playerRef.getUuid(),kit,false);
+                Messages.sendPrefixedKey(playerRef,saved?"kit.pending":"kit.inventory_full",java.util.Map.of());
+            return;
         }
         kitManager.markUsed(playerRef.getUuid(), kit);
 
@@ -234,33 +304,9 @@ public final class KitCommand extends AbstractPlayerCommand {
         }
     }
 
-    private void dropOverflow(@Nonnull PlayerRef playerRef, @Nonnull Player player, @Nonnull List<ItemStack> overflow) {
-        for (ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            if (!tryDropItem(player, stack)) {
-                // If we can't drop via API, the item is lost, so log a warning.
-                Messages.send(playerRef, "kit.inventory_full");
-                return;
-            }
-        }
-    }
 
-    private boolean tryDropItem(@Nonnull Player player, @Nonnull ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (Method method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(ItemStack.class)) continue;
-                try {
-                    method.invoke(player, stack);
-                    return true;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return false;
-    }
+
+
 }
 
 

@@ -14,6 +14,20 @@ public final class PlayerDataModel {
     private long lastSeenAt;
     private long firstJoinAt;
     private Map<String, HomeModel> homes = new HashMap<>();
+    public record Parcel(String name,List<KitItemModel> items) {}
+    public record Loadout(List<KitItemModel> original,List<KitItemModel> issued) {}
+    private java.util.Map<String,AuctionListingModel> purchases=new java.util.HashMap<>();
+    public java.util.Map<String,AuctionListingModel> purchases() {
+        if (purchases==null) purchases=new java.util.HashMap<>();
+        return purchases;
+    }
+    private Parcel pendingKit;
+    private Loadout loadout;
+    public Parcel pendingKit() { return pendingKit; }
+    public void pendingKit(Parcel parcel) { pendingKit=parcel; }
+    public Loadout loadout() { return loadout; }
+    public void loadout(Loadout value) { loadout=value; }
+
     private Map<String, Long> kitCooldowns = new HashMap<>();
     private Map<String, Integer> kitUseCounts = new HashMap<>();
     private Map<String, Long> commandCooldowns = new HashMap<>();
@@ -24,9 +38,57 @@ public final class PlayerDataModel {
     private long balance;
     private Integer balanceScale;
     private BackPointModel back;
+    public record Order(String id,String item,int open,int ready,long price,int scale,long expires) {}
+    private List<Order> orders=List.of();
+    public List<Order> orders() { return orders==null?List.of():List.copyOf(orders); }
+    public void orders(List<Order> list) { orders=List.copyOf(list); }
+    public record Receipt(String id,long timestamp,String action,String party,long amount,long fee) {}
+    private List<Receipt> receipts = List.of();
+    public List<Receipt> receipts() { return receipts==null?List.of():List.copyOf(receipts); }
+    public void restoreReceipts(List<Receipt> values) { receipts=values; }
+    public void receipt(Receipt entry) {
+        var changed=new ArrayList<>(receipts());
+        changed.addFirst(entry);
+        receipts=List.copyOf(changed.subList(0,Math.min(100,changed.size())));
+    }
+    private long idleMillis;
+    public long idleMillis() { return idleMillis; }
+    public void addIdle(long delta) { idleMillis += Math.max(0,delta); }
+    private Map<String,Long> rewardPeriods = new HashMap<>();
+    public long lastPeriod(String id) { return rewardPeriods.getOrDefault(id,0L); }
+    public void recordPeriod(String id,long period) { rewardPeriods.put(id,period); }
+    private Map<String,String> preferences = new java.util.concurrent.ConcurrentHashMap<>();
+    public synchronized String preference(String key, String fallback) {
+        return preferences == null ? fallback : preferences.getOrDefault(key, fallback);
+    }
+    public synchronized void preferenceSet(String key, String value) {
+        if (preferences == null) preferences = new java.util.concurrent.ConcurrentHashMap<>();
+        preferences.put(key,value);
+    }
+    private List<BackPointModel> backHistory;
+
+    public synchronized List<BackPointModel> getBackHistory() {
+        if (backHistory == null) {
+            backHistory = new ArrayList<>();
+            if (back != null) backHistory.add(back);
+        }
+        return List.copyOf(backHistory);
+    }
+
+    public synchronized void setBackHistory(List<BackPointModel> history) {
+        backHistory = new ArrayList<>(history);
+        back = history.isEmpty() ? null : history.getFirst();
+    }
     private long playtimeSeconds;
     private long lastJoinAt;
     private String rankupTier;
+    // Zero-based next command. A negative value means a command started but its outcome is unknown.
+    private Map<String, Integer> rewardProgress = new HashMap<>();
+
+    public Map<String, Integer> getRewardProgress() {
+        if (rewardProgress == null) rewardProgress = new HashMap<>();
+        return rewardProgress;
+    }
     private boolean flyEnabled;
     private float flySpeedMultiplier = 1.0F;
     private long flyExpiresAt;
@@ -45,6 +107,22 @@ public final class PlayerDataModel {
     private int mailSentNextId = 1;
     private String lastKnownIp;
     private List<IpHistoryModel> ipHistory = new ArrayList<>();
+    private Map<String, Long> ignoreUntil = new HashMap<>();
+    public synchronized void ignoreUntil(UUID id, long until) {
+        removeIgnoredPlayer(id);
+        getIgnoredPlayerIds().add(id.toString());
+        if (until > 0) ignoreUntil.put(id.toString(), until);
+    }
+    public synchronized List<UUID> activeIgnores() {
+        List<UUID> result = new ArrayList<>();
+        for (String raw : getIgnoredPlayerIds()) {
+            try {
+                UUID id = UUID.fromString(raw);
+                if (isIgnoring(id)) result.add(id);
+            } catch (IllegalArgumentException ignored) { }
+        }
+        return result;
+    }
     private List<String> ignoredPlayerIds = new ArrayList<>();
     private List<String> claimedPlaytimeRewards = new ArrayList<>();
     private Map<String, Map<String, Long>> stats = new HashMap<>();
@@ -395,7 +473,8 @@ public final class PlayerDataModel {
         this.ignoredPlayerIds = ignoredPlayerIds;
     }
 
-    public boolean isIgnoring(@Nonnull UUID playerId) {
+    public synchronized boolean isIgnoring(@Nonnull UUID playerId) {
+        if (ignoreUntil != null && ignoreUntil.getOrDefault(playerId.toString(), Long.MAX_VALUE) <= System.currentTimeMillis()) return false;
         String id = playerId.toString();
         for (String ignored : getIgnoredPlayerIds()) {
             if (id.equalsIgnoreCase(ignored)) {
@@ -405,14 +484,17 @@ public final class PlayerDataModel {
         return false;
     }
 
-    public boolean addIgnoredPlayer(@Nonnull UUID playerId) {
+    public synchronized boolean addIgnoredPlayer(@Nonnull UUID playerId) {
         if (isIgnoring(playerId)) {
             return false;
         }
-        return getIgnoredPlayerIds().add(playerId.toString());
+        ignoreUntil(playerId, 0);
+        return true;
     }
 
-    public boolean removeIgnoredPlayer(@Nonnull UUID playerId) {
+    public synchronized boolean removeIgnoredPlayer(@Nonnull UUID playerId) {
+        if (ignoreUntil == null) ignoreUntil = new HashMap<>();
+        ignoreUntil.remove(playerId.toString());
         String id = playerId.toString();
         return getIgnoredPlayerIds().removeIf(v -> id.equalsIgnoreCase(v));
     }

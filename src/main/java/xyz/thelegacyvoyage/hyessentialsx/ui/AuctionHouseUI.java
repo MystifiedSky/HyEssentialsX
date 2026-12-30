@@ -87,7 +87,12 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
     public void handleDataEvent(@Nonnull Ref<EntityStore> ref,
                                 @Nonnull Store<EntityStore> store,
                                 @Nonnull UIEventData data) {
-        if (data.action == null) return;
+        if (data.action == null || !ref.isValid() || ref.getStore()!=store || !ref.equals(playerRef.getReference())) return;
+        if (!"close".equals(data.action) && (!manager.isEnabled() ||
+                !CommandPermissionUtil.hasPermission(playerRef,"hyessentialsx.auctionhouse.use"))) {
+            close();
+            return;
+        }
         switch (data.action) {
             case "close" -> close();
             case "back" -> openBack(ref, store);
@@ -285,21 +290,32 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
             refresh();
             return;
         }
-        if (!economy.withdraw(playerRef.getUuid(), listing.getPrice())) {
-            Messages.sendPrefixedKey(playerRef, "economy.insufficient_funds", Map.of());
-            return;
-        }
-        if (!manager.markSold(listing, playerRef, now)) {
-            economy.deposit(playerRef.getUuid(), listing.getPrice());
-            Messages.sendPrefixedKey(playerRef, "auction.buy.unavailable", Map.of());
-            refresh();
-            return;
-        }
-        economy.deposit(sellerId, listing.getPrice());
-        List<ItemStack> overflow = InventoryUtil.addItemStacksWithOverflow(player.getInventory(), List.of(stack));
-        if (!overflow.isEmpty()) {
-            dropOverflow(player, overflow);
-            Messages.sendPrefixedKey(playerRef, "auction.inventory_full", Map.of());
+        synchronized (manager) {
+            final long purchaseTime = System.currentTimeMillis();
+            if (!manager.isEnabled() || manager.getListing(id) != listing || !listing.isActive(purchaseTime)
+                    || !economy.isEnabled() || !economy.canCredit(sellerId, listing.getPrice())
+                    || !economy.isAvailable(playerRef.getUuid())) {
+                Messages.sendPrefixedKey(playerRef, "auction.buy.unavailable", Map.of());
+                return;
+            }
+            if (economy.getBalance(playerRef.getUuid()) < listing.getPrice()) {
+                Messages.sendPrefixedKey(playerRef, "economy.insufficient_funds", Map.of());
+                return;
+            }
+            var inventory = InventoryUtil.getCombinedInventory(player.getInventory());
+            if (inventory == null || !inventory.canAddItemStacks(List.of(stack))) {
+                Messages.sendPrefixedKey(playerRef, "auction.inventory_full", Map.of());
+                return;
+            }
+            if (!manager.purchase(listing,playerRef.getUuid(),playerRef.getUsername(),economy,purchaseTime)) {
+                Messages.sendPrefixedKey(playerRef,"economy.transaction_failed",Map.of());
+                return;
+            }
+            if (!manager.collect(playerRef.getUuid(),id,inventory)) {
+                Messages.sendPrefixedKey(playerRef,"auction.pending",Map.of("id",id));
+                refresh();
+                return;
+            }
         }
         Messages.sendPrefixedKey(playerRef, "auction.buy.success", Map.of(
                 "item", listing.getItemId(),
@@ -316,6 +332,10 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
         }
         if (!economy.isEnabled()) {
             Messages.sendPrefixedKey(playerRef, "economy.disabled", Map.of());
+            return;
+        }
+        if (!manager.isEnabled() || !economy.isAvailable(playerRef.getUuid())) {
+            Messages.sendPrefixedKey(playerRef, "auction.sell.failed", Map.of());
             return;
         }
         long price = economy.parseAmount(priceInput);
@@ -352,30 +372,40 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
             Messages.sendPrefixedKey(playerRef, "error.inventory_access", Map.of());
             return;
         }
+        if (config.maintenanceActive()) { Messages.sendPrefixedKey(playerRef,"activity.busy",Map.of()); return; }
         ItemStack held = player.getInventory().getItemInHand();
         if (held == null || held.isEmpty() || held.getQuantity() <= 0) {
             Messages.sendPrefixedKey(playerRef, "auction.sell.no_item", Map.of());
             return;
         }
         long listingCost = config.getAuctionHouseListingCost();
+        ItemStack listedStack = cloneStack(held);
+        var bar=player.getInventory().getHotbar();
+        if (bar==null) return;
         if (listingCost > 0L && !economy.withdraw(playerRef.getUuid(), listingCost)) {
             Messages.sendPrefixedKey(playerRef, "economy.insufficient_funds", Map.of());
             return;
         }
-        ItemStack listedStack = cloneStack(held);
-        if (!InventoryUtil.clearActiveHand(player.getInventory())) {
-            if (listingCost > 0L) economy.deposit(playerRef.getUuid(), listingCost);
-            Messages.sendPrefixedKey(playerRef, "auction.sell.remove_failed", Map.of());
+        var created=new java.util.concurrent.atomic.AtomicReference<AuctionListingModel>();
+        long seconds=duration;
+        boolean saved=false;
+        try {
+            saved=xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.run(List.of(bar),()->{
+                if (!InventoryUtil.clearActiveHand(player.getInventory())) return false;
+                var result=manager.createListing(playerRef,listedStack,price,seconds,listingCost);
+                created.set(result.listing());
+                return result.listing()!=null;
+            });
+        } finally {
+            if (!saved && listingCost>0 && !economy.tryDeposit(playerRef.getUuid(),listingCost))
+                xyz.thelegacyvoyage.hyessentialsx.util.Log.error("Auction listing refund required for "+playerRef.getUuid()+" amount "+listingCost);
+        }
+        if (!saved) {
+            Messages.sendPrefixedKey(playerRef,"auction.sell.failed",Map.of());
             return;
         }
-        AuctionHouseManager.CreateResult result = manager.createListing(playerRef, listedStack, price, duration, listingCost);
-        if (!"created".equals(result.status()) || result.listing() == null) {
-            InventoryUtil.addItemStacksWithOverflow(player.getInventory(), List.of(listedStack));
-            if (listingCost > 0L) economy.deposit(playerRef.getUuid(), listingCost);
-            Messages.sendPrefixedKey(playerRef, "auction.sell.failed", Map.of());
-            return;
-        }
-        AuctionListingModel listing = result.listing();
+        economy.flow(playerRef.getUuid(),"REMOVE_AUCTION_FEE",listingCost);
+        AuctionListingModel listing=created.get();
         priceInput = "";
         hoursInput = "";
         tab = "mine";
@@ -389,39 +419,53 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
     }
 
     private void cancel(@Nonnull Ref<EntityStore> ref, @Nonnull Store<EntityStore> store, @Nonnull String id) {
-        AuctionListingModel listing = manager.getListing(id);
-        if (listing == null || !manager.cancel(id, playerRef.getUuid())) {
-            Messages.sendPrefixedKey(playerRef, "auction.cancel.failed", Map.of());
+        synchronized (manager) {
+            if (!manager.isEnabled()) {
+                Messages.sendPrefixedKey(playerRef, "auction.disabled", Map.of());
+                return;
+            }
+            AuctionListingModel listing = manager.getListing(id);
+            if (listing == null || !manager.cancel(id, playerRef.getUuid())) {
+                Messages.sendPrefixedKey(playerRef, "auction.cancel.failed", Map.of());
+                refresh();
+                return;
+            }
+            if (!deliverToPlayer(ref, store, listing)) {
+                Messages.sendPrefixedKey(playerRef, "auction.inventory_full", Map.of());
+                refresh();
+                return;
+            }
+            Messages.sendPrefixedKey(playerRef, "auction.cancel.success", Map.of());
             refresh();
-            return;
         }
-        if (!deliverToPlayer(ref, store, listing)) {
-            Messages.sendPrefixedKey(playerRef, "auction.claim.failed", Map.of());
-            refresh();
-            return;
-        }
-        manager.markClaimed(id, playerRef.getUuid());
-        Messages.sendPrefixedKey(playerRef, "auction.cancel.success", Map.of());
-        refresh();
     }
 
     private void claim(@Nonnull Ref<EntityStore> ref, @Nonnull Store<EntityStore> store, @Nonnull String id) {
-        AuctionListingModel listing = manager.getListing(id);
-        if (listing == null
-                || !playerRef.getUuid().toString().equalsIgnoreCase(listing.getSellerUuid())
-                || (!"expired".equals(listing.getStatus()) && !"cancelled".equals(listing.getStatus()))) {
-            Messages.sendPrefixedKey(playerRef, "auction.claim.failed", Map.of());
-            refresh();
-            return;
+        claim(ref,store,id,true);
+    }
+
+    public void claim(Ref<EntityStore> ref,Store<EntityStore> store,String id,boolean update) {
+        synchronized (manager) {
+            if (!manager.isEnabled()) {
+                Messages.sendPrefixedKey(playerRef, "auction.disabled", Map.of());
+                return;
+            }
+            AuctionListingModel listing = manager.getListing(id);
+            if (listing == null
+                    || !playerRef.getUuid().toString().equalsIgnoreCase(listing.getSellerUuid())
+                    || (!"expired".equals(listing.getStatus()) && !"cancelled".equals(listing.getStatus()))) {
+                Messages.sendPrefixedKey(playerRef, "auction.claim.failed", Map.of());
+                if (update) refresh();
+                return;
+            }
+            if (!deliverToPlayer(ref, store, listing)) {
+                Messages.sendPrefixedKey(playerRef, "auction.inventory_full", Map.of());
+                if (update) refresh();
+                return;
+            }
+            Messages.sendPrefixedKey(playerRef, "auction.claim.success", Map.of());
+            if (update) refresh();
         }
-        if (!deliverToPlayer(ref, store, listing)) {
-            Messages.sendPrefixedKey(playerRef, "auction.claim.failed", Map.of());
-            refresh();
-            return;
-        }
-        manager.markClaimed(id, playerRef.getUuid());
-        Messages.sendPrefixedKey(playerRef, "auction.claim.success", Map.of());
-        refresh();
     }
 
     private boolean deliverToPlayer(@Nonnull Ref<EntityStore> ref,
@@ -430,36 +474,10 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
         Player player = store.getComponent(ref, Player.getComponentType());
         ItemStack stack = toItemStack(listing);
         if (player == null || player.getInventory() == null || stack == null) return false;
-        List<ItemStack> overflow = InventoryUtil.addItemStacksWithOverflow(player.getInventory(), List.of(stack));
-        if (!overflow.isEmpty()) {
-            dropOverflow(player, overflow);
-            Messages.sendPrefixedKey(playerRef, "auction.inventory_full", Map.of());
-        }
-        return true;
-    }
-
-    private void dropOverflow(@Nonnull Player player, @Nonnull List<ItemStack> overflow) {
-        for (ItemStack stack : overflow) {
-            if (stack == null || stack.isEmpty()) continue;
-            if (!tryDropItem(player, stack)) return;
-        }
-    }
-
-    private boolean tryDropItem(@Nonnull Player player, @Nonnull ItemStack stack) {
-        String[] methods = {"dropItemStack", "dropItem", "dropItemAt", "spawnItemStack"};
-        for (String name : methods) {
-            for (var method : player.getClass().getMethods()) {
-                if (!method.getName().equals(name)) continue;
-                if (method.getParameterCount() != 1) continue;
-                if (!method.getParameterTypes()[0].isAssignableFrom(stack.getClass())) continue;
-                try {
-                    method.invoke(player, stack);
-                    return true;
-                } catch (Exception ignored) {
-                }
-            }
-        }
-        return false;
+        var slots=InventoryUtil.getCombinedInventory(player.getInventory());
+        return slots!=null && xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.run(List.of(slots),()->
+                xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.insert(slots,List.of(stack)) &&
+                manager.markClaimed(listing.getId(),playerRef.getUuid()));
     }
 
     @Nonnull
@@ -524,14 +542,15 @@ public final class AuctionHouseUI extends InteractiveCustomUIPage<AuctionHouseUI
         return new ItemStack(stack.getItemId(), stack.getQuantity(), stack.getDurability(), stack.getMaxDurability(), stack.getMetadata());
     }
 
-    private static ItemStack toItemStack(@Nonnull AuctionListingModel listing) {
+    public static ItemStack toItemStack(@Nonnull AuctionListingModel listing) {
         if (listing.getItemId().isBlank() || listing.getQuantity() <= 0) return null;
         BsonDocument meta = null;
         String metadataJson = listing.getMetadataJson();
         if (metadataJson != null && !metadataJson.isBlank()) {
             try {
                 meta = BsonDocument.parse(metadataJson);
-            } catch (Exception ignored) {
+            } catch (RuntimeException invalidMetadata) {
+                return null;
             }
         }
         return new ItemStack(

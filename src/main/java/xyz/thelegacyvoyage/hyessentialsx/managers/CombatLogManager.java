@@ -8,6 +8,7 @@ import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.core.util.EventTitleUtil;
+import com.hypixel.hytale.protocol.packets.interface_.EventTitleStyle;
 import com.hypixel.hytale.server.core.modules.entity.damage.Damage;
 import com.hypixel.hytale.server.core.modules.entity.damage.DamageCause;
 import com.hypixel.hytale.server.core.modules.entity.damage.DamageSystems;
@@ -532,7 +533,7 @@ public final class CombatLogManager {
             String main = resolveText(player, config.getCombatLogTitleMain(), Map.of());
             String sub = resolveText(player, config.getCombatLogTitleSub(),
                     Map.of("seconds", String.valueOf(seconds)));
-            EventTitleUtil.showEventTitleToPlayer(player, Messages.m(main), Messages.m(sub), false);
+            EventTitleUtil.showEventTitleToPlayer(player, Messages.m(main), Messages.m(sub), EventTitleStyle.Default);
         } catch (Throwable ignored) {
         }
     }

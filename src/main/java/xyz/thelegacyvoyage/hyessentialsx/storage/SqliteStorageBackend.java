@@ -30,16 +30,29 @@ public final class SqliteStorageBackend implements StorageBackend {
 
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final String url;
+    private final Path database;
     private boolean available;
     private volatile boolean readOnly;
     private volatile boolean loggedReadOnly;
 
     public SqliteStorageBackend(@Nonnull Path dbFile) {
+        this.database = dbFile.toAbsolutePath().normalize();
         this.url = "jdbc:sqlite:" + dbFile.toAbsolutePath();
         detectReadOnly(dbFile);
         init();
         if (!available) {
             throw new IllegalStateException("SQLite backend unavailable");
+        }
+    }
+
+    public Path database() { return database; }
+
+    /** Include committed WAL pages without copying transient SQLite sidecar files. */
+    public void snapshot(Path destination) throws Exception {
+        if (!Files.isRegularFile(database)) throw new IllegalStateException("SQLite database missing");
+        try (Connection conn = open(); PreparedStatement statement = conn.prepareStatement("VACUUM INTO ?")) {
+            statement.setString(1, destination.toAbsolutePath().toString());
+            statement.execute();
         }
     }
 
@@ -61,7 +74,7 @@ public final class SqliteStorageBackend implements StorageBackend {
             }
             available = true;
         } catch (Exception e) {
-            Log.warn("SQLite unavailable, falling back to JSON: " + e.getMessage());
+            Log.warn("SQLite initialization failed: " + e.getMessage());
             available = false;
         }
     }
@@ -84,7 +97,7 @@ public final class SqliteStorageBackend implements StorageBackend {
     @Override
     @Nullable
     public PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
-        if (!available) return new PlayerDataModel();
+        if (!available) return null;
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement("SELECT json FROM hex_players WHERE uuid = ?")) {
             ps.setString(1, uuid.toString());
@@ -92,7 +105,7 @@ public final class SqliteStorageBackend implements StorageBackend {
                 if (rs.next()) {
                     String json = rs.getString(1);
                     PlayerDataModel data = gson.fromJson(json, PlayerDataModel.class);
-                    return data != null ? data : new PlayerDataModel();
+                    return data;
                 }
             }
         } catch (Exception e) {
@@ -103,8 +116,28 @@ public final class SqliteStorageBackend implements StorageBackend {
     }
 
     @Override
+    public void commitAccounts(Map<UUID, PlayerDataModel> accounts) throws Exception {
+        if (!available || readOnly) throw new IllegalStateException("Player storage unavailable");
+        try (Connection conn = open()) {
+            conn.setAutoCommit(false);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO hex_players (uuid, json) VALUES (?, ?) ON CONFLICT(uuid) DO UPDATE SET json = excluded.json")) {
+                for (var entry : accounts.entrySet()) {
+                    ps.setString(1, entry.getKey().toString());
+                    ps.setString(2, gson.toJson(entry.getValue()));
+                    ps.executeUpdate();
+                }
+                conn.commit();
+            } catch (Exception failure) {
+                conn.rollback();
+                throw failure;
+            }
+        }
+    }
+
+    @Override
     public void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_players (uuid, json) VALUES (?, ?) " +
@@ -113,8 +146,34 @@ public final class SqliteStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save player data to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save player data to SQLite", e);
+        }
+    }
+
+    @Override
+    public void forEachPlayerData(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+        if (!available) throw new IllegalStateException("Player storage unavailable");
+        try (Connection conn = open();
+             PreparedStatement ps = conn.prepareStatement("SELECT uuid, json FROM hex_players")) {
+            ps.setFetchSize(256);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    UUID id;
+                    PlayerDataModel data;
+                    try {
+                        id = UUID.fromString(rs.getString(1));
+                        data = gson.fromJson(rs.getString(2), PlayerDataModel.class);
+                        if (data == null) continue;
+                    } catch (RuntimeException invalid) {
+                        Log.warn("Skipping invalid player record during report scan: " + invalid.getMessage());
+                        continue;
+                    }
+                    consumer.accept(id, data);
+                }
+            }
+        } catch (Exception failure) {
+            throw new IllegalStateException("Player report scan failed", failure);
         }
     }
 
@@ -150,18 +209,20 @@ public final class SqliteStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     WarpModel model = gson.fromJson(json, WarpModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load warps from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
 
     @Override
     public void saveWarps(@Nonnull Map<String, WarpModel> warps) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open()) {
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {
@@ -177,8 +238,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             }
             conn.commit();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save warps to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save warps to SQLite", e);
         }
     }
 
@@ -194,18 +255,20 @@ public final class SqliteStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     KitModel model = gson.fromJson(json, KitModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load kits from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
 
     @Override
     public void saveKits(@Nonnull Map<String, KitModel> kits) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open()) {
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {
@@ -221,8 +284,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             }
             conn.commit();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save kits to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save kits to SQLite", e);
         }
     }
 
@@ -238,18 +301,20 @@ public final class SqliteStorageBackend implements StorageBackend {
                     String name = rs.getString(1);
                     String json = rs.getString(2);
                     ShopModel model = gson.fromJson(json, ShopModel.class);
-                    if (name != null && model != null) out.put(name, model);
+                    if (name == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(name, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load shops from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
 
     @Override
     public void saveShops(@Nonnull Map<String, ShopModel> shops) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open()) {
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {
@@ -265,8 +330,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             }
             conn.commit();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save shops to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save shops to SQLite", e);
         }
     }
 
@@ -282,18 +347,20 @@ public final class SqliteStorageBackend implements StorageBackend {
                     String ip = rs.getString(1);
                     String json = rs.getString(2);
                     IpBanModel model = gson.fromJson(json, IpBanModel.class);
-                    if (ip != null && model != null) out.put(ip, model);
+                    if (ip == null || model == null) throw new IllegalStateException("Invalid shared record");
+                    out.put(ip, model);
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load ip bans from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
 
     @Override
     public void saveIpBans(@Nonnull Map<String, IpBanModel> bans) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open()) {
             conn.setAutoCommit(false);
             try (Statement st = conn.createStatement()) {
@@ -309,8 +376,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             }
             conn.commit();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save ip bans to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save ip bans to SQLite", e);
         }
     }
 
@@ -324,18 +391,20 @@ public final class SqliteStorageBackend implements StorageBackend {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     AuctionHouseDataModel data = gson.fromJson(rs.getString(1), AuctionHouseDataModel.class);
-                    return data != null ? data : new AuctionHouseDataModel();
+                    if (data == null) throw new IllegalStateException("Null shared record");
+                    return data;
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load auction house data from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return new AuctionHouseDataModel();
     }
 
     @Override
     public void saveAuctionHouseData(@Nonnull AuctionHouseDataModel data) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("Auction storage is not writable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_auctionhouse (id, json) VALUES (?, ?) " +
@@ -344,8 +413,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save auction house data to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Auction checkpoint failed in SqliteStorageBackend", e);
         }
     }
 
@@ -359,18 +428,20 @@ public final class SqliteStorageBackend implements StorageBackend {
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     StaffActivityLogDataModel data = gson.fromJson(rs.getString(1), StaffActivityLogDataModel.class);
-                    return data != null ? data : new StaffActivityLogDataModel();
+                    if (data == null) throw new IllegalStateException("Null shared record");
+                    return data;
                 }
             }
         } catch (Exception e) {
             Log.warn("Failed to load staff activity from SQLite: " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return new StaffActivityLogDataModel();
     }
 
     @Override
     public void saveStaffActivityLog(@Nonnull StaffActivityLogDataModel data) {
-        if (!available || readOnly) return;
+        if (!available || readOnly) throw new IllegalStateException("SQLite is not writable");
         try (Connection conn = open();
              PreparedStatement ps = conn.prepareStatement(
                      "INSERT INTO hex_staff_activity (id, json) VALUES (?, ?) " +
@@ -379,8 +450,8 @@ public final class SqliteStorageBackend implements StorageBackend {
             ps.setString(2, gson.toJson(data));
             ps.executeUpdate();
         } catch (Exception e) {
-            if (handleWriteException(e)) return;
-            Log.warn("Failed to save staff activity to SQLite: " + e.getMessage());
+            handleWriteException(e);
+            throw new IllegalStateException("Failed to save staff activity to SQLite", e);
         }
     }
 
@@ -405,16 +476,14 @@ public final class SqliteStorageBackend implements StorageBackend {
         }
     }
 
-    private boolean handleWriteException(@Nonnull Exception e) {
+    private void handleWriteException(@Nonnull Exception e) {
         String message = e.getMessage();
-        if (message == null) return false;
+        if (message == null) return;
         String lower = message.toLowerCase();
         if (lower.contains("sqlite_readonly") || lower.contains("readonly")) {
             readOnly = true;
             logReadOnly(null);
-            return true;
         }
-        return false;
     }
 
     private void logReadOnly(Path dbFile) {

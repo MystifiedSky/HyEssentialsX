@@ -120,25 +120,6 @@ public final class EliteEssentialsMigration extends ModMigration {
         return homes;
     }
 
-    @Override
-    public int migrateKits() throws Exception {
-        Path kitsFile = sourceDir.resolve("kits.json");
-        if (!Files.exists(kitsFile)) {
-            return 0;
-        }
-        try (Reader reader = Files.newBufferedReader(kitsFile, StandardCharsets.UTF_8)) {
-            Type type = new TypeToken<List<EliteKitData>>() {}.getType();
-            List<EliteKitData> kits = GSON.fromJson(reader, type);
-            if (kits == null || kits.isEmpty()) {
-                return 0;
-            }
-            Log.warn("[HyEssentialsX] EliteEssentials kits detected (" + kits.size() + "). Manual migration required.");
-            return kits.size();
-        } catch (Exception e) {
-            Log.warn("[HyEssentialsX] Failed to read EliteEssentials kits.json: " + e.getMessage());
-            throw e;
-        }
-    }
 
     @Override
     @Nonnull
@@ -172,7 +153,7 @@ public final class EliteEssentialsMigration extends ModMigration {
                         lastSeen,
                         lastSeen,
                         playtime
-                ));
+                ).extras(data));
             } catch (Exception e) {
                 Log.warn("[HyEssentialsX] Failed to read EliteEssentials player file " + playerFile.getName() + ": " + e.getMessage());
             }
@@ -194,7 +175,7 @@ public final class EliteEssentialsMigration extends ModMigration {
         float pitch;
     }
 
-    private static final class ElitePlayerData {
+    private static final class ElitePlayerData extends Extras {
         String uuid;
         String name;
         long firstJoin;

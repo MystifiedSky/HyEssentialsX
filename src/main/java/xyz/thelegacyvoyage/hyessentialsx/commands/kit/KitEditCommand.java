@@ -105,7 +105,7 @@ public final class KitEditCommand extends AbstractPlayerCommand {
             maxUses = maxUsesInput;
         }
 
-        KitModel updated = new KitModel(existing.getName(), cooldownSeconds, maxUses, existing.getSortOrder(), existing.getItems());
+        KitModel updated = new KitModel(existing.getName(), cooldownSeconds, maxUses, existing.getSortOrder(), existing.getItems()).copyPolicy(existing);
         kitManager.setKit(updated);
 
         Messages.okKey(context, "kit.edited", Map.of("kit", existing.getName()));
@@ -218,7 +218,7 @@ public final class KitEditCommand extends AbstractPlayerCommand {
             int cooldownSeconds = current != null ? current.getCooldownSeconds() : existing.getCooldownSeconds();
             int maxUses = current != null ? current.getMaxUses() : existing.getMaxUses();
             int sortOrder = current != null ? current.getSortOrder() : existing.getSortOrder();
-            kitManager.setKit(new KitModel(existing.getName(), cooldownSeconds, maxUses, sortOrder, editedItems));
+            kitManager.setKit(new KitModel(existing.getName(), cooldownSeconds, maxUses, sortOrder, editedItems).copyPolicy(existing));
             Messages.sendPrefixedKey(playerRef, "kit.edited", Map.of("kit", existing.getName()));
             container.clear();
         });

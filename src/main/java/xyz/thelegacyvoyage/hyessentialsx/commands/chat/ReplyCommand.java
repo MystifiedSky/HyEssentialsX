@@ -97,9 +97,9 @@ public final class ReplyCommand extends AbstractPlayerCommand {
             Messages.errKey(context, "msg.message_required", Map.of());
             return;
         }
-        if (ignoreManager.isIgnoring(target.getUuid(), playerRef.getUuid())
+        if (ignoreManager.privateBlocked(target.getUuid(), playerRef.getUuid())
                 && !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(context.sender(), "hyessentialsx.msg.ignore.bypass")) {
-            Messages.errKey(context, "msg.target_ignoring", Map.of("player", target.getUsername()));
+            Messages.errKey(context, "player.not_found", Map.of());
             return;
         }
         if (!cooldowns.apply(playerRef, CooldownKeys.REPLY)) {
@@ -112,6 +112,7 @@ public final class ReplyCommand extends AbstractPlayerCommand {
                 Map.of("player", nicknames.displayName(playerRef), "message", message)));
         messages.setLastPartner(playerRef.getUuid(), target.getUuid());
         socialSpyManager.notifyPrivateMessage(playerRef, target, message);
+        ignoreManager.notifyMessage(target);
     }
 }
 

@@ -37,7 +37,18 @@ public final class AuctionHouseManager {
 
     public synchronized void load() {
         data = storage.getAuctionHouseData();
-        expireListings(System.currentTimeMillis());
+        for (var listing:data.getListings()) {
+            if (!storage.isAuctionStorageAvailable()) return;
+            if (listing==null || !"settling".equals(listing.getStatus())) continue;
+            try {
+                UUID buyer=UUID.fromString(listing.getBuyerUuid());
+                var account=storage.getPlayerData(buyer);
+                if (storage.isPlayerDataAvailable(buyer)) finish(listing,account.purchases().containsKey(listing.getId()));
+            } catch (IllegalArgumentException malformed) {
+                xyz.thelegacyvoyage.hyessentialsx.util.Log.warn("Invalid buyer on pending listing "+listing.getId());
+            }
+        }
+        if (storage.isAuctionStorageAvailable()) expireListings(System.currentTimeMillis());
     }
 
     public synchronized void save() {
@@ -45,7 +56,7 @@ public final class AuctionHouseManager {
     }
 
     public boolean isEnabled() {
-        return config.isAuctionHouseEnabled();
+        return config.isAuctionHouseEnabled() && storage.isAuctionStorageAvailable();
     }
 
     @Nonnull
@@ -102,12 +113,42 @@ public final class AuctionHouseManager {
     }
 
     @Nonnull
+    private final java.util.Map<UUID,Long> alerts=new java.util.concurrent.ConcurrentHashMap<>();
+    public synchronized java.util.List<AuctionListingModel> recentSales(String query) {
+        return data.getListings().stream().filter(l -> l!=null && "sold".equals(l.getStatus()) &&
+                l.getItemId().toLowerCase(java.util.Locale.ROOT).contains(query.toLowerCase(java.util.Locale.ROOT)))
+            .sorted(java.util.Comparator.comparingLong(AuctionListingModel::getSoldAt).reversed()).limit(10).toList();
+    }
+
+    public void watch(PlayerRef p,String item,long price) {
+        var d=storage.getPlayerData(p.getUuid());
+        d.preferenceSet("auctionWatch",item);
+        d.preferenceSet("auctionLimit",String.valueOf(price));
+        storage.savePlayerDataAsync(p.getUuid(),d);
+    }
+    private void alert(AuctionListingModel listing) {
+        var universe=com.hypixel.hytale.server.core.universe.Universe.get();
+        if (universe==null) return;
+        for(var p:universe.getPlayers()) {
+            if (listing.getSellerUuid().equals(p.getUuid().toString())) continue;
+            var d=storage.getPlayerData(p.getUuid());
+            String term=d.preference("auctionWatch","");
+            if (term.isBlank() || !listing.getItemId().toLowerCase(java.util.Locale.ROOT).contains(term.toLowerCase(java.util.Locale.ROOT))) continue;
+            long price;
+            try { price=Long.parseLong(d.preference("auctionLimit","0")); } catch (NumberFormatException e) { continue; }
+            if (listing.getPrice()>price || System.currentTimeMillis()-alerts.getOrDefault(p.getUuid(),0L)<30000L) continue;
+            if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(p,"hyessentialsx.auctionhouse.use")) continue;
+            alerts.put(p.getUuid(),System.currentTimeMillis());
+            xyz.thelegacyvoyage.hyessentialsx.util.Messages.sendPrefixedKey(p,"auction.watch_hit",java.util.Map.of("item",listing.getItemId()));
+        }
+    }
+
     public synchronized CreateResult createListing(@Nonnull PlayerRef seller,
                                                    @Nonnull ItemStack stack,
                                                    long price,
                                                    long durationSeconds,
                                                    long listingCost) {
-        if (!isEnabled()) return CreateResult.disabled();
+        if (!isEnabled() || config.maintenanceActive()) return CreateResult.disabled();
         if (stack.isEmpty() || stack.getItemId() == null || stack.getItemId().isBlank() || stack.getQuantity() <= 0) {
             return CreateResult.noItem();
         }
@@ -129,23 +170,69 @@ public final class AuctionHouseManager {
                 now + clampedDuration * 1000L
         );
         data.getListings().add(listing);
-        save();
+        if (!storage.commitAuctions(data)) {
+            data.getListings().remove(listing);
+            return CreateResult.disabled();
+        }
+        try { alert(listing); } catch (RuntimeException ignored) { /* Listing already saved. */ }
         return CreateResult.created(listing);
     }
 
-    public synchronized boolean markSold(@Nonnull AuctionListingModel listing,
-                                         @Nonnull PlayerRef buyer,
-                                         long now) {
-        if (!listing.isActive(now)) {
-            expireListings(now);
-            return false;
-        }
-        listing.setStatus("sold");
-        listing.setBuyerUuid(buyer.getUuid().toString());
-        listing.setBuyerName(buyer.getUsername() == null ? "" : buyer.getUsername());
+    // Checkpoint the reservation first. The account commit includes the item and both balances.
+    // Only a durable sold state can release the item from the buyer's inbox.
+    synchronized boolean reserve(AuctionListingModel listing,UUID buyer,String name,long now) {
+        if (!isEnabled() || getListing(listing.getId())!=listing || !listing.isActive(now)) return false;
+        listing.setStatus("settling");
+        listing.setBuyerUuid(buyer.toString());
+        listing.setBuyerName(name==null?"":name);
         listing.setSoldAt(now);
-        save();
-        return true;
+        if (storage.commitAuctions(data)) return true;
+        clearReservation(listing);
+        return false;
+    }
+
+    private static void clearReservation(AuctionListingModel listing) {
+        listing.setStatus("active");
+        listing.setBuyerUuid("");
+        listing.setBuyerName("");
+        listing.setSoldAt(0);
+    }
+
+    private void finish(AuctionListingModel listing,boolean paid) {
+        if (paid) listing.setStatus("sold");
+        else clearReservation(listing);
+        if (!storage.commitAuctions(data)) data=storage.getAuctionHouseData();
+    }
+
+    public synchronized boolean purchase(AuctionListingModel listing,UUID id,String name,EconomyManager economy,long now) {
+        var seller=UUID.fromString(listing.getSellerUuid());
+        if (seller.equals(id) || !reserve(listing,id,name,now)) return false;
+        boolean paid=economy.transfer(id,seller,listing.getPrice(),0,listing);
+        finish(listing,paid);
+        if (paid) economy.flow(id,"TRANSFER_AUCTION",listing.getPrice());
+        return paid;
+    }
+
+    public synchronized boolean collect(UUID buyer,String id,
+             com.hypixel.hytale.server.core.inventory.container.ItemContainer bag) {
+        var listing=getListing(id);
+        if (listing==null || !"sold".equals(listing.getStatus()) || !buyer.toString().equals(listing.getBuyerUuid()) || bag==null) return false;
+        var account=storage.getPlayerData(buyer);
+        synchronized(account) {
+            var parcel=account.purchases().get(id);
+            if (parcel==null) return false;
+            var stack=xyz.thelegacyvoyage.hyessentialsx.ui.AuctionHouseUI.toItemStack(parcel);
+            if (stack==null) return false;
+            return xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.run(List.of(bag),()->{
+                if (!xyz.thelegacyvoyage.hyessentialsx.util.InventoryTransaction.insert(bag,List.of(stack))) return false;
+                synchronized (storage) {
+                    account.purchases().remove(id);
+                    if (storage.commitPlayers(java.util.Map.of(buyer,account))) return true;
+                    account.purchases().put(id,parcel);
+                    return false;
+                }
+            });
+        }
     }
 
     public synchronized boolean cancel(@Nonnull String id, @Nonnull UUID sellerUuid) {
@@ -154,7 +241,10 @@ public final class AuctionHouseManager {
         if (listing == null || !listing.isActive(now)) return false;
         if (!sellerUuid.toString().equalsIgnoreCase(listing.getSellerUuid())) return false;
         listing.setStatus("cancelled");
-        save();
+        if (!storage.commitAuctions(data)) {
+            listing.setStatus("active");
+            return false;
+        }
         return true;
     }
 
@@ -165,7 +255,10 @@ public final class AuctionHouseManager {
         String status = listing.getStatus();
         if (!"expired".equals(status) && !"cancelled".equals(status)) return false;
         listing.setStatus("claimed");
-        save();
+        if (!storage.commitAuctions(data)) {
+            listing.setStatus(status);
+            return false;
+        }
         return true;
     }
 
@@ -273,7 +366,7 @@ public final class AuctionHouseManager {
                 changed = true;
             }
         }
-        if (changed) {
+        if (changed && storage.isAuctionStorageAvailable()) {
             save();
         }
         return changed;

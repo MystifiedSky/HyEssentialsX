@@ -77,6 +77,28 @@ public final class LanguageManager {
     }
 
     @Nonnull
+    public java.util.List<String> checkBundles() throws java.io.IOException {
+        var baseline=com.google.gson.JsonParser.parseString(Files.readString(langDir.resolve("en-us.json"))).getAsJsonObject();
+        var issues=new java.util.ArrayList<String>();
+        var token=java.util.regex.Pattern.compile("\\{[^{}]+}");
+        for (String code:getAvailableLanguages()) {
+            Path path=langDir.resolve(code+".json");
+            if (!Files.isRegularFile(path)) { issues.add(code+" missing"); continue; }
+            var candidate=com.google.gson.JsonParser.parseString(Files.readString(path)).getAsJsonObject();
+            int untranslated=0;
+            for (String key:baseline.keySet()) {
+                if (!candidate.has(key)) { issues.add(code+" missing "+key); continue; }
+                String a=baseline.get(key).getAsString(),b=candidate.get(key).getAsString();
+                if (a.equals(b)) untranslated++;
+                if (b.isBlank() || !token.matcher(a).results().map(java.util.regex.MatchResult::group).sorted().toList()
+                        .equals(token.matcher(b).results().map(java.util.regex.MatchResult::group).sorted().toList()))
+                    issues.add(code+" placeholders "+key);
+            }
+            if (!code.equals("en-us")) issues.add(code+" identical to English: "+untranslated);
+        }
+        return issues;
+    }
+
     public Set<String> getAvailableLanguages() {
         if (!Files.exists(langDir)) return BUNDLED_LANGUAGES;
         Set<String> out = new HashSet<>();
@@ -215,7 +237,7 @@ public final class LanguageManager {
                         Log.info("Updated language file with new keys: " + target);
                     }
                 } else {
-                    Files.writeString(target, prettyGson.toJson(bundled), StandardCharsets.UTF_8);
+                    xyz.thelegacyvoyage.hyessentialsx.util.AtomicFileUtil.writeStringAtomically(target, prettyGson.toJson(bundled), StandardCharsets.UTF_8);
                     Log.info("Created language file: " + target);
                 }
             }
@@ -237,7 +259,7 @@ public final class LanguageManager {
                 }
             }
             if (changed) {
-                Files.writeString(target, prettyGson.toJson(existing), StandardCharsets.UTF_8);
+                xyz.thelegacyvoyage.hyessentialsx.util.AtomicFileUtil.writeStringAtomically(target, prettyGson.toJson(existing), StandardCharsets.UTF_8);
             }
             return changed;
         } catch (Exception e) {

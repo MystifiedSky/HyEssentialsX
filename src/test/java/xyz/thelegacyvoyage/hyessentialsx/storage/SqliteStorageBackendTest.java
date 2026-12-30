@@ -31,6 +31,22 @@ class SqliteStorageBackendTest {
         }
     }
 
+    @Test
+    void snapshotIncludesUncheckpointedRowsWithoutSidecars() throws Exception {
+        Path db = tempDir.resolve("live.db");
+        Path copy = tempDir.resolve("offline.db");
+        var backend = new SqliteStorageBackend(db);
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db);
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate("INSERT INTO hex_players VALUES ('fixture','{}')");
+            backend.snapshot(copy);
+            try (Connection restored = DriverManager.getConnection("jdbc:sqlite:" + copy)) {
+                assertEquals(1,queryInt(restored,"SELECT COUNT(*) FROM hex_players"));
+                assertEquals("ok",queryString(restored,"PRAGMA integrity_check"));
+            }
+        }
+    }
+
     private static String queryString(Connection conn, String sql) throws Exception {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery(sql)) {

@@ -20,6 +20,7 @@ import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
 import xyz.thelegacyvoyage.hyessentialsx.util.TeleportationUtil;
 
 import javax.annotation.Nonnull;
+import com.hypixel.hytale.server.core.NameMatching;
 import java.util.UUID;
 import java.util.Map;
 
@@ -63,11 +64,11 @@ public final class BackCommand extends CommandBase {
             Messages.errKey(context, "player.not_found", Map.of());
             return;
         }
-        teleportBack(context, senderPlayer);
+        teleportBack(context, senderPlayer, "1");
     }
 
-    private void teleportBack(@Nonnull CommandContext context, @Nonnull PlayerRef target) {
-        BackManager.BackPoint back = backManager.peek(target.getUuid());
+    private void teleportBack(@Nonnull CommandContext context, @Nonnull PlayerRef target, String selector) {
+        var back = backManager.select(target.getUuid(), selector);
         if (back == null) {
             Messages.errKey(context, "back.none", Map.of());
             return;
@@ -107,19 +108,14 @@ public final class BackCommand extends CommandBase {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.BACK),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.travel(finalTarget, CooldownKeys.BACK, () -> TeleportationUtil.teleportToLocation(
                                 buffer,
                                 targetRef,
                                 back.getWorldName(),
                                 back.getX(), back.getY(), back.getZ(),
                                 back.getYaw(), back.getPitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(finalTarget, err);
-                            return;
-                        }
-                        backManager.consume(finalTargetId);
-                        cooldowns.apply(finalTarget, CooldownKeys.BACK);
+                        ))) return;
+                        backManager.consume(finalTargetId, back);
                         Messages.sendPrefixedKey(finalTarget, "teleport.success.back", Map.of());
                     }
             );
@@ -128,29 +124,24 @@ public final class BackCommand extends CommandBase {
         }
 
         tpManager.cancel(target.getUuid(), null);
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.travel(target, CooldownKeys.BACK, () -> TeleportationUtil.teleportToLocation(
                 targetStore,
                 targetRef,
                 back.getWorldName(),
                 back.getX(), back.getY(), back.getZ(),
                 back.getYaw(), back.getPitch()
-        );
-        if (err != null) {
-            Messages.err(context, err);
-            return;
-        }
+        ))) return;
 
-        backManager.consume(target.getUuid());
-        cooldowns.apply(target, CooldownKeys.BACK);
+        backManager.consume(target.getUuid(), back);
         Messages.okKey(context, "teleport.success.back", Map.of());
     }
 
     private final class BackOtherCommand extends CommandBase {
-        private final RequiredArg<PlayerRef> targetArg;
+        private final RequiredArg<String> targetArg;
 
         private BackOtherCommand() {
             super("Return another player to their last teleport or death location");
-            this.targetArg = withRequiredArg("player", "Target player", ArgTypes.PLAYER_REF);
+            this.targetArg = withRequiredArg("entry", "list, number, cause or player", ArgTypes.STRING);
         }
 
         {
@@ -163,16 +154,29 @@ public final class BackCommand extends CommandBase {
                 Messages.noPerm(context, "/back");
                 return;
             }
+            String key = context.get(targetArg).toLowerCase(java.util.Locale.ROOT);
+            if (key.matches("[0-9]+|death|home|warp|rtp|spawn|teleport|tpa|list")) {
+                PlayerRef self = CommandSenderUtil.resolvePlayer(context);
+                if (self == null) { Messages.errKey(context,"error.player_only",Map.of()); return; }
+                if (!key.equals("list")) { teleportBack(context,self,key); return; }
+                var points = backManager.history(self.getUuid());
+                if (points.isEmpty()) Messages.errKey(context,"back.none",Map.of());
+                int index=0;
+                for (var p : points) Messages.sendKey(context,"back.entry",Map.of(
+                    "index", String.valueOf(++index), "cause", p.getCause(), "world", p.getWorldName(),
+                    "age", String.valueOf(Math.max(0,(System.currentTimeMillis()-p.getRecordedAt())/1000))));
+                return;
+            }
             if (!xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(context.sender(), OTHERS_PERMISSION)) {
                 Messages.noPerm(context, "/back <player>");
                 return;
             }
-            PlayerRef target = context.get(targetArg);
+            PlayerRef target = Universe.get().getPlayerByUsername(key, NameMatching.EXACT_IGNORE_CASE);
             if (target == null) {
                 Messages.errKey(context, "player.not_found", Map.of());
                 return;
             }
-            teleportBack(context, target);
+            teleportBack(context, target, "1");
         }
     }
 }

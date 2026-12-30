@@ -24,7 +24,7 @@ public final class CommandPermissionUtil {
             "hyessentialsx.warp",
             "hyessentialsx.warps",
             "hyessentialsx.kit",
-            "hyessentialsx.kits",
+            "hyessentialsx.kits", "hyessentialsx.recover",
             "hyessentialsx.msg",
             "hyessentialsx.ignore",
             "hyessentialsx.mail",
@@ -41,6 +41,10 @@ public final class CommandPermissionUtil {
             "hyessentialsx.tpaignore",
             "hyessentialsx.back",
             "hyessentialsx.list",
+            "hyessentialsx.staff", "hyessentialsx.helpop", "hyessentialsx.me", "hyessentialsx.channel",
+            "hyessentialsx.joindate", "hyessentialsx.prefs", "hyessentialsx.cooldowns", "hyessentialsx.welcome",
+            "hyessentialsx.appeal", "hyessentialsx.event", "hyessentialsx.orders", "hyessentialsx.perks", "hyessentialsx.warpinfo", "hyessentialsx.travel", "hyessentialsx.spy",
+            "hyessentialsx.clearchat.self",
             "hyessentialsx.rules",
             "hyessentialsx.motd",
             "hyessentialsx.discord",
@@ -105,7 +109,7 @@ public final class CommandPermissionUtil {
             "hyessentialsx.adminchat",
             "hyessentialsx.broadcast",
             "hyessentialsx.announcement.admin",
-            "hyessentialsx.clearchat",
+            "hyessentialsx.clearchat.all","hyessentialsx.clearchat.other",
             "hyessentialsx.socialspy",
             "hyessentialsx.kitcreate",
             "hyessentialsx.kitedit",
@@ -153,6 +157,10 @@ public final class CommandPermissionUtil {
             "hyessentialsx.auctionhouse.duration",
             "hologramservice.",
             "hyessentialsx.back.other",
+            "hyessentialsx.kit.give",
+            "hyessentialsx.kit.all",
+            "hyessentialsx.kit.bypass",
+            "hyessentialsx.kit.loadout",
             "hyessentialsx.warp.other",
             "hyessentialsx.home.other",
             "hyessentialsx.mail.sendall",
@@ -161,7 +169,12 @@ public final class CommandPermissionUtil {
 
     private CommandPermissionUtil() {}
 
+    private static final java.util.Map<Object,String> DECLARED =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    public static String declared(Object command, String fallback) { return DECLARED.getOrDefault(command,fallback); }
+
     public static void apply(@Nonnull Object command, @Nonnull String permission) {
+        DECLARED.put(command,permission);
         if (permission.isBlank()) return;
         if (!shouldHideNoPermissionCommands()) return;
 
@@ -254,7 +267,7 @@ public final class CommandPermissionUtil {
         }
     }
 
-    private static boolean isAdminPermission(@Nonnull String permission) {
+    static boolean isAdminPermission(@Nonnull String permission) {
         String normalized = normalize(permission);
         for (String prefix : ADMIN_PERMISSION_PREFIXES) {
             if (normalized.equals(prefix) || normalized.startsWith(prefix + ".")) {
@@ -264,8 +277,9 @@ public final class CommandPermissionUtil {
         return false;
     }
 
-    private static boolean isPlayerPermission(@Nonnull String permission) {
+    static boolean isPlayerPermission(@Nonnull String permission) {
         String normalized = normalize(permission);
+        if (normalized.endsWith(".bypass") || normalized.equals("hyessentialsx.warp.other")) return false;
         if (PLAYER_PERMISSION_EXACT.contains(normalized)) {
             return true;
         }

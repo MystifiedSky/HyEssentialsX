@@ -21,6 +21,8 @@ public final class WorldBorderManager {
         this.config = config;
     }
 
+    public boolean round() { return config.roundBorder(); }
+    public void shape(boolean round,int x,int z,int r) { config.setBorderShape(round,x,z,r); }
     public boolean isEnabled() {
         return config.isWorldBorderEnabled();
     }
@@ -51,6 +53,7 @@ public final class WorldBorderManager {
 
     public boolean isOutside(@Nonnull Vector3d position) {
         int radius = radius();
+        if (config.roundBorder()) return Math.hypot(position.x()-centerX(),position.z()-centerZ())>radius;
         return Math.abs(position.x() - centerX()) > radius
                 || Math.abs(position.z() - centerZ()) > radius;
     }
@@ -59,10 +62,15 @@ public final class WorldBorderManager {
     public Vector3d clampInside(@Nonnull Vector3d position) {
         int radius = radius();
         int padding = Math.min(config.getWorldBorderTeleportPadding(), Math.max(0, radius - 1));
-        double minX = centerX() - radius + padding;
-        double maxX = centerX() + radius - padding;
-        double minZ = centerZ() - radius + padding;
-        double maxZ = centerZ() + radius - padding;
+        if (config.roundBorder()) {
+            double x=position.x()-centerX(),z=position.z()-centerZ();
+            double scale=(radius-padding)/Math.max(radius-padding,Math.hypot(x,z));
+            return new Vector3d(centerX()+x*scale,position.y(),centerZ()+z*scale);
+        }
+        double minX = (double) centerX() - radius + padding;
+        double maxX = (double) centerX() + radius - padding;
+        double minZ = (double) centerZ() - radius + padding;
+        double maxZ = (double) centerZ() + radius - padding;
         return new Vector3d(
                 clamp(position.x(), minX, maxX),
                 position.y(),

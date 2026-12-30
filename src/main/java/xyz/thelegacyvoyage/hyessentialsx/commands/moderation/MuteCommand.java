@@ -30,7 +30,7 @@ public final class MuteCommand extends CommandBase {
         this.storage = storage;
         this.setPermissionGroups();
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
-        this.addAliases(new String[]{"silence"});
+        this.addAliases(new String[]{"silence", "tempmute"});
         this.targetArg = withRequiredArg("player", "Target player", ArgTypes.PLAYER_REF);
         this.addUsageVariant(new MuteTimedCommand());
         this.addUsageVariant(new MuteTimedReasonCommand());

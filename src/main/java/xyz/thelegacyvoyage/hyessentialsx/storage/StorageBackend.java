@@ -21,6 +21,19 @@ public interface StorageBackend {
 
     void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data);
 
+    /** Commit all supplied account snapshots together, or reject before changing any. */
+    default void commitAccounts(Map<UUID, PlayerDataModel> accounts) throws Exception {
+        throw new UnsupportedOperationException("Backend does not support account transactions");
+    }
+
+    /** Streams valid player records without retaining them in a manager cache. */
+    default void forEachPlayerData(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+        for (UUID id : listPlayerIds()) {
+            PlayerDataModel data = loadPlayerData(id);
+            if (data != null) consumer.accept(id, data);
+        }
+    }
+
     @Nonnull
     Set<UUID> listPlayerIds();
 

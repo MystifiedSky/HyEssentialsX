@@ -35,7 +35,9 @@ public final class CommandCooldownManager {
                           @Nonnull String key,
                           @Nonnull String commandLabel,
                           @Nonnull String bypassPermission) {
-        return canUse(context, playerRef, key, commandLabel, bypassPermission, null);
+        if (playerRef.getWorldUuid()==null) return false;
+        var current=com.hypixel.hytale.server.core.universe.Universe.get().getWorld(playerRef.getWorldUuid());
+        return current!=null && canUse(context,playerRef,key,commandLabel,bypassPermission,current);
     }
 
     public boolean canUse(@Nonnull CommandContext context,
@@ -59,13 +61,13 @@ public final class CommandCooldownManager {
         PlayerDataModel data = storage.getPlayerData(playerRef.getUuid());
         Long lastUsed = data.getCommandCooldowns().get(key);
         if (lastUsed == null) {
-            return true;
+            return canAfford(context,playerRef,key,commandLabel,bypassPermission);
         }
 
         long elapsedSeconds = (System.currentTimeMillis() - lastUsed) / 1000L;
         long remaining = cooldownSeconds - elapsedSeconds;
         if (remaining <= 0) {
-            return true;
+            return canAfford(context,playerRef,key,commandLabel,bypassPermission);
         }
 
         Messages.warnKey(context, "cooldown.wait", Map.of(
@@ -83,13 +85,19 @@ public final class CommandCooldownManager {
         if (!isRuleAllowed(null, playerRef, key, commandLabel, bypassPermission, world)) {
             return false;
         }
-        return canUse(playerRef, key, commandLabel, bypassPermission);
+        return ready(playerRef, key, commandLabel, bypassPermission);
     }
 
     public boolean canUse(@Nonnull PlayerRef playerRef,
                           @Nonnull String key,
                           @Nonnull String commandLabel,
                           @Nonnull String bypassPermission) {
+        if (playerRef.getWorldUuid()==null) return false;
+        var world=com.hypixel.hytale.server.core.universe.Universe.get().getWorld(playerRef.getWorldUuid());
+        return world!=null && canUse(playerRef,key,commandLabel,bypassPermission,world);
+    }
+
+    private boolean ready(PlayerRef playerRef,String key,String commandLabel,String bypassPermission) {
         int cooldownSeconds = getEffectiveCooldownSeconds(playerRef, playerRef, key, bypassPermission);
         if (cooldownSeconds <= 0) {
             return canAfford(playerRef, key, commandLabel, bypassPermission);
@@ -101,13 +109,13 @@ public final class CommandCooldownManager {
         PlayerDataModel data = storage.getPlayerData(playerRef.getUuid());
         Long lastUsed = data.getCommandCooldowns().get(key);
         if (lastUsed == null) {
-            return true;
+            return canAfford(playerRef,key,commandLabel,bypassPermission);
         }
 
         long elapsedSeconds = (System.currentTimeMillis() - lastUsed) / 1000L;
         long remaining = cooldownSeconds - elapsedSeconds;
         if (remaining <= 0) {
-            return true;
+            return canAfford(playerRef,key,commandLabel,bypassPermission);
         }
 
         Messages.sendPrefixedKey(playerRef, "cooldown.wait", Map.of(
@@ -117,10 +125,49 @@ public final class CommandCooldownManager {
         return false;
     }
 
+    /** Recheck after warmup. An unsuccessful teleport never consumes the player's fee or cooldown. */
+    public boolean warp(PlayerRef player,java.util.function.Supplier<String> teleport) {
+        return travel(player, xyz.thelegacyvoyage.hyessentialsx.util.CooldownKeys.WARP, teleport);
+    }
+
+    public boolean travel(PlayerRef player, String key, java.util.function.Supplier<String> teleport) {
+        if (player.getWorldUuid()==null) return false;
+        World world=com.hypixel.hytale.server.core.universe.Universe.get().getWorld(player.getWorldUuid());
+        return travel(player,key,world,teleport);
+    }
+
+    public boolean travel(PlayerRef player, String key, World ruleWorld, java.util.function.Supplier<String> teleport) {
+        String bypass="hyessentialsx."+key+".bypass";
+        if (ruleWorld==null || !canUse(player,key,"/"+key,bypass,ruleWorld)) return false;
+        long cost=getEffectivePrice(player,player,key,bypass);
+        if (cost>0 && !economy.withdraw(player.getUuid(),cost)) return false;
+        boolean moved=false;
+        try {
+            String error=teleport.get();
+            if (error!=null) { Messages.sendPrefixed(player,error); return false; }
+            moved=true;
+            recordUse(player,key);
+            if (cost>0) {
+                economy.flow(player.getUuid(),key.equals("warp") ? "REMOVE_WARP" : "REMOVE_COMMAND",cost);
+                Messages.sendPrefixedKey(player,"command.price.charged",Map.of(
+                        "command","/"+key,"price",economy.formatAmount(cost)));
+            }
+            return true;
+        } finally {
+            if (!moved && cost>0 && !economy.tryDeposit(player.getUuid(),cost))
+                xyz.thelegacyvoyage.hyessentialsx.util.Log.warn(key+" fee refund failed for "+player.getUuid()+" amount "+cost);
+        }
+    }
+
     public boolean apply(@Nonnull PlayerRef playerRef, @Nonnull String key) {
         if (!charge(playerRef, key, "/" + key, "hyessentialsx." + key + ".bypass")) {
             return false;
         }
+        return recordUse(playerRef, key);
+    }
+
+    /** For payments that committed the fee and transfer in one transaction. */
+    public boolean recordUse(@Nonnull PlayerRef playerRef, @Nonnull String key) {
         int cooldownSeconds = getEffectiveCooldownSeconds(playerRef, playerRef, key, "hyessentialsx." + key + ".bypass");
         if (cooldownSeconds <= 0) {
             return true;
@@ -235,6 +282,14 @@ public final class CommandCooldownManager {
         return true;
     }
 
+    public long remainingSeconds(PlayerRef p, String key) {
+        String bypass="hyessentialsx."+key+".bypass";
+        if (CommandBypassUtil.hasCooldownBypass(p,key,bypass)) return 0;
+        Long used=storage.getPlayerData(p.getUuid()).getCommandCooldowns().get(key);
+        if (used==null) return 0;
+        return Math.max(0,getEffectiveCooldownSeconds(p,p,key,bypass)-(System.currentTimeMillis()-used)/1000);
+    }
+
     private int getEffectiveCooldownSeconds(@Nullable Object sender,
                                             @Nonnull PlayerRef playerRef,
                                             @Nonnull String key,
@@ -321,6 +376,7 @@ public final class CommandCooldownManager {
             ));
             return false;
         }
+        economy.flow(playerRef.getUuid(),"REMOVE_COMMAND",price);
         Messages.okKey(context, "command.price.charged", Map.of(
                 "command", commandLabel,
                 "price", economy.formatAmount(price)
@@ -346,6 +402,7 @@ public final class CommandCooldownManager {
             ));
             return false;
         }
+        economy.flow(playerRef.getUuid(),"REMOVE_COMMAND",price);
         Messages.sendPrefixedKey(playerRef, "command.price.charged", Map.of(
                 "command", commandLabel,
                 "price", economy.formatAmount(price)

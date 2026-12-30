@@ -60,6 +60,7 @@ public final class HomeCommand extends AbstractPlayerCommand {
         this.setPermissionGroups();
         this.addUsageVariant(new NamedHomeCommand());
         this.addSubCommand(new PlayerHomesCommand());
+        for (String action : List.of("rename","default","invite","revoke","visit")) addSubCommand(new ManageHome(action));
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
 
@@ -81,6 +82,11 @@ public final class HomeCommand extends AbstractPlayerCommand {
         }
         if (!config.isHomesEnabled()) {
             Messages.errKey(context, "home.disabled", Map.of());
+            return;
+        }
+        String favorite=storage.getPlayerData(playerRef.getUuid()).preference("defaultHome","");
+        if (!favorite.isEmpty() && homeManager.hasHome(playerRef.getUuid(),favorite)) {
+            handleNamedHome(context,store,ref,playerRef,world,favorite);
             return;
         }
         List<String> homes = homeManager.listHomes(playerRef.getUuid());
@@ -149,25 +155,20 @@ public final class HomeCommand extends AbstractPlayerCommand {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.HOME),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                                 buffer,
                                 ref,
                                 home.getWorldId(),
                                 home.getWorldName(),
                                 home.x(), home.y(), home.z(),
                                 home.yaw(), home.pitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(playerRef, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        ))) return;
+                        backManager.recordLocation("home",
                                 playerRef.getUuid(),
                                 world.getName(),
                                 startPos.x(), startPos.y(), startPos.z(),
                                 startYaw, startPitch
                         );
-                        cooldowns.apply(playerRef, CooldownKeys.HOME);
                         Messages.sendPrefixedKey(playerRef, "teleport.success.home", Map.of("home", homeName));
                     }
             );
@@ -175,34 +176,19 @@ public final class HomeCommand extends AbstractPlayerCommand {
             return;
         }
 
-        com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
-        if (transform != null && transform.getPosition() != null) {
-            com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-            float startYaw = (rot != null) ? rot.y() : 0f;
-            float startPitch = (rot != null) ? rot.x() : 0f;
-            backManager.recordLocation(
-                    playerRef.getUuid(),
-                    world.getName(),
-                    transform.getPosition().x(), transform.getPosition().y(), transform.getPosition().z(),
-                    startYaw, startPitch
-            );
-        }
+        Runnable recordOrigin = backManager.capture("home", playerRef, world.getName());
 
         tpManager.cancel(playerRef.getUuid(), null);
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                 store,
                 ref,
                 home.getWorldId(),
                 home.getWorldName(),
                 home.x(), home.y(), home.z(),
                 home.yaw(), home.pitch()
-        );
-        if (err != null) {
-            Messages.err(context, err);
-            return;
-        }
+        ))) return;
 
-        cooldowns.apply(playerRef, CooldownKeys.HOME);
+        recordOrigin.run();
         Messages.okKey(context, "teleport.success.home", Map.of("home", homeName));
     }
 
@@ -318,25 +304,20 @@ public final class HomeCommand extends AbstractPlayerCommand {
                     warmupSeconds,
                     cooldowns.shouldCancelWarmupOnMove(CooldownKeys.HOME),
                     buffer -> {
-                        String err = TeleportationUtil.teleportToLocation(
+                        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                                 buffer,
                                 ref,
                                 home.getWorldId(),
                                 home.getWorldName(),
                                 home.x(), home.y(), home.z(),
                                 home.yaw(), home.pitch()
-                        );
-                        if (err != null) {
-                            Messages.sendPrefixed(playerRef, err);
-                            return;
-                        }
-                        backManager.recordLocation(
+                        ))) return;
+                        backManager.recordLocation("home",
                                 playerRef.getUuid(),
                                 world.getName(),
                                 startPos.x(), startPos.y(), startPos.z(),
                                 startYaw, startPitch
                         );
-                        cooldowns.apply(playerRef, CooldownKeys.HOME);
                         Messages.sendPrefixedKey(playerRef, "teleport.success.home", Map.of("home", homeName));
                     }
             );
@@ -344,33 +325,18 @@ public final class HomeCommand extends AbstractPlayerCommand {
             return;
         }
 
-        com.hypixel.hytale.math.vector.Transform transform = playerRef.getTransform();
-        if (transform != null && transform.getPosition() != null) {
-            com.hypixel.hytale.math.vector.Rotation3f rot = transform.getRotation();
-            float startYaw = (rot != null) ? rot.y() : 0f;
-            float startPitch = (rot != null) ? rot.x() : 0f;
-            backManager.recordLocation(
-                    playerRef.getUuid(),
-                    world.getName(),
-                    transform.getPosition().x(), transform.getPosition().y(), transform.getPosition().z(),
-                    startYaw, startPitch
-            );
-        }
+        Runnable recordOrigin = backManager.capture("home", playerRef, world.getName());
 
-        String err = TeleportationUtil.teleportToLocation(
+        if (!cooldowns.travel(playerRef, CooldownKeys.HOME, () -> TeleportationUtil.teleportToLocation(
                 store,
                 ref,
                 home.getWorldId(),
                 home.getWorldName(),
                 home.x(), home.y(), home.z(),
                 home.yaw(), home.pitch()
-        );
-        if (err != null) {
-            Messages.err(context, err);
-            return;
-        }
+        ))) return;
 
-        cooldowns.apply(playerRef, CooldownKeys.HOME);
+        recordOrigin.run();
         Messages.okKey(context, "teleport.success.home", Map.of("home", homeName));
     }
 
@@ -380,6 +346,74 @@ public final class HomeCommand extends AbstractPlayerCommand {
         String name = storage.getPlayerData(uuid).getLastKnownName();
         if (name != null && !name.isBlank()) return name;
         return fallback;
+    }
+
+    private record Invitation(java.util.UUID owner, java.util.UUID guest, HomeModel home, long expiry) {}
+    private final java.util.Map<String,Invitation> invites=new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final class ManageHome extends AbstractPlayerCommand {
+        private final String action;
+        private final RequiredArg<List<String>> params;
+        ManageHome(String action) {
+            super(action,"Manage homes and temporary invitations");
+            this.action=action;
+            params=withListRequiredArg("name","Name and options",ArgTypes.STRING);
+            requireNoPermission();
+        }
+        protected void execute(CommandContext ctx,Store<EntityStore> store,Ref<EntityStore> ref,PlayerRef player,World world) {
+            if (!config.isHomesEnabled() || !xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.hasPermission(ctx.sender(),PERMISSION_NODE)) {
+                Messages.noPerm(ctx,"/home"); return;
+            }
+            var id=player.getUuid();
+            var args=ctx.get(params);
+            if (args.isEmpty()) return;
+            String name=args.getFirst();
+            var data=storage.getPlayerData(id);
+            var home=homeManager.getHome(id,name);
+            invites.values().removeIf(i -> i.expiry()<=System.currentTimeMillis());
+            if (action.equals("visit")) {
+                var pass=invites.get(name);
+                if (pass==null || !pass.guest().equals(id) || data.isIgnoring(pass.owner()) || storage.getPlayerData(pass.owner()).isIgnoring(id) ||
+                        homeManager.getHome(pass.owner(),pass.home().getName())!=pass.home()) {
+                    Messages.errKey(ctx,"home.not_found",Map.of()); return;
+                }
+                if (!cooldowns.canUse(ctx,player,CooldownKeys.HOME,"/home",BYPASS_PERMISSION,world)) return;
+                teleportToHome(ctx,store,ref,player,world,pass.home().getName(),pass.home());
+                return;
+            }
+            if (action.equals("revoke")) {
+                invites.values().removeIf(i -> i.owner().equals(id) && i.home().getName().equalsIgnoreCase(name));
+            } else if (action.equals("default") && name.equalsIgnoreCase("off")) {
+                data.preferenceSet("defaultHome","");
+            } else if (home==null) {
+                Messages.errKey(ctx,"home.not_found",Map.of()); return;
+            } else if (action.equals("default")) {
+                data.preferenceSet("defaultHome",name);
+            } else if (action.equals("rename") && args.size()==2 && args.getLast().matches("[A-Za-z0-9_-]{1,32}")) {
+                String to=args.getLast();
+                synchronized(data) {
+                    if (homeManager.hasHome(id,to)) { Messages.errKey(ctx,"home.duplicate_name",Map.of()); return; }
+                    data.getHomes().remove(name.toLowerCase());
+                    data.getHomes().put(to.toLowerCase(),new HomeModel(to,home.getWorldId(),home.getWorldName(),home.x(),home.y(),home.z(),home.yaw(),home.pitch()));
+                    if (data.preference("defaultHome","").equalsIgnoreCase(name)) data.preferenceSet("defaultHome",to);
+                }
+            } else if (action.equals("invite") && args.size()==2) {
+                var guest=storage.resolvePlayerIdByName(args.getLast());
+                var recipient=guest==null?null:com.hypixel.hytale.server.core.universe.Universe.get().getPlayer(guest);
+                if (recipient==null || xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin.getInstance().getConfigManager().maintenanceActive() || storage.getPlayerData(guest).isIgnoring(id) ||
+                        storage.getPlayerData(guest).preference("tpa","on").equals("off")) {
+                    Messages.errKey(ctx,"player.not_found",Map.of()); return;
+                }
+                if (invites.values().stream().anyMatch(i -> i.owner().equals(id) && i.guest().equals(guest))) {
+                    Messages.warnKey(ctx,"home.pending_invite",Map.of()); return;
+                }
+                String token=java.util.UUID.randomUUID().toString().substring(0,12);
+                invites.put(token,new Invitation(id,guest,home,System.currentTimeMillis()+900000L));
+                Messages.sendPrefixedKey(recipient,"home.invited",Map.of("player",player.getUsername(),"code",token));
+            } else { Messages.errKey(ctx,"home.manage_usage",Map.of()); return; }
+            storage.savePlayerDataAsync(id,data);
+            Messages.okKey(ctx,"home.changed",Map.of("name",name));
+        }
     }
 
     private final class PlayerHomesCommand extends AbstractPlayerCommand {

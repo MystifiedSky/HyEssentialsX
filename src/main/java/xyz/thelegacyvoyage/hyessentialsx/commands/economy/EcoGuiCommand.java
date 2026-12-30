@@ -64,6 +64,16 @@ public final class EcoGuiCommand extends AbstractPlayerCommand {
         switch (mode) {
             case "on", "show" -> hidden = false;
             case "off", "hide" -> hidden = true;
+            case "corner" -> {
+                var player=store.getComponent(ref,com.hypixel.hytale.server.core.entity.entities.Player.getComponentType());
+                if (player==null) return;
+                var options=new java.util.LinkedHashMap<String,String>();
+                for (var key:java.util.List.of("top_left","top_right","bottom_left","bottom_right")) options.put(key,key.replace('_',' '));
+                player.getPageManager().openCustomPage(ref,store,new xyz.thelegacyvoyage.hyessentialsx.ui.SettingsUI(playerRef,options,key->{
+                    if (CommandPermissionUtil.hasPermission(playerRef,PERMISSION_NODE)) hudManager.corner(playerRef,key);
+                }));
+                return;
+            }
             case "toggle" -> hidden = !hudManager.isPlayerHidden(playerRef.getUuid());
             default -> {
                 Messages.warnKey(context, "economy.hud.usage", Map.of());

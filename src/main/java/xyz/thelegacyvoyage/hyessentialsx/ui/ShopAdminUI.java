@@ -32,7 +32,7 @@ import com.hypixel.hytale.server.core.modules.entity.component.Invulnerable;
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
 import com.hypixel.hytale.server.core.modules.interaction.Interactions;
 import com.hypixel.hytale.server.npc.NPCPlugin;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import org.joml.Vector3i;
 import xyz.thelegacyvoyage.hyessentialsx.managers.EconomyManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.ShopAdminDraftCache;
@@ -49,7 +49,6 @@ import xyz.thelegacyvoyage.hyessentialsx.util.ShopContainerUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcEntityUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.ShopNpcNameplateUtil;
 import xyz.thelegacyvoyage.hyessentialsx.util.Messages;
-import xyz.thelegacyvoyage.hyessentialsx.util.ServerCompatUtil;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -962,9 +961,9 @@ public final class ShopAdminUI extends InteractiveCustomUIPage<ShopAdminUI.UIEve
                 continue;
             }
             Ref<EntityStore> ref = world.getEntityStore().getRefFromUUID(npcUuid);
-            if (ref == null) continue;
+            if (ref == null || !ref.isValid()) continue;
             Store<EntityStore> store = world.getEntityStore().getStore();
-            NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+            NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
             if (npc == null) continue;
             ShopNpcNameplateUtil.apply(store, ref, displayName);
         }
@@ -1223,14 +1222,14 @@ public final class ShopAdminUI extends InteractiveCustomUIPage<ShopAdminUI.UIEve
         try {
             UUID target = UUID.fromString(npcId);
             AtomicReference<Ref<EntityStore>> found = new AtomicReference<>();
-            store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+            store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
                 if (found.get() != null) {
                     return;
                 }
                 try {
                     Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                    NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
-                    if (npc != null && target.equals(ServerCompatUtil.getUuid(npc))) {
+                    NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
+                    if (npc != null && target.equals(ShopNpcEntityUtil.getNpcUuid(store, ref))) {
                         found.set(ref);
                     }
                 } catch (Exception ignored) {

@@ -36,6 +36,8 @@ public final class MongoStorageBackend implements StorageBackend {
     private final Gson gson = new GsonBuilder().setPrettyPrinting().create();
     private final MongoClient client;
     private final MongoCollection<Document> playersCollection;
+    private final MongoCollection<Document> accountJournal;
+    private boolean pendingTransaction;
     private final MongoCollection<Document> warpsCollection;
     private final MongoCollection<Document> kitsCollection;
     private final MongoCollection<Document> shopsCollection;
@@ -56,7 +58,15 @@ public final class MongoStorageBackend implements StorageBackend {
         this.ipBansCollection = database.getCollection(prefix + "ipbans");
         this.auctionHouseCollection = database.getCollection(prefix + "auctionhouse");
         this.staffActivityCollection = database.getCollection(prefix + "staff_activity");
-        ensureIndexes();
+        accountJournal = database.getCollection(prefix + "account_journal");
+        try {
+            pendingTransaction = true;
+            replayAccounts();
+            ensureIndexes();
+        } catch (RuntimeException failure) {
+            client.close();
+            throw failure;
+        }
     }
 
     private void ensureIndexes() {
@@ -75,18 +85,22 @@ public final class MongoStorageBackend implements StorageBackend {
 
     @Override
     @Nullable
-    public PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
+    public synchronized PlayerDataModel loadPlayerData(@Nonnull UUID uuid) {
+        try {
+            replayAccounts();
+        } catch (Exception pending) {
+            Log.error("Cannot read accounts until pending changes are recovered", pending);
+            return null;
+        }
         try {
             Document document = playersCollection.find(Filters.eq("uuid", uuid.toString())).first();
             if (document == null) {
                 return new PlayerDataModel();
             }
             String json = document.getString("json");
-            if (json == null || json.isBlank()) {
-                return new PlayerDataModel();
-            }
+            if (json == null || json.isBlank()) return null;
             PlayerDataModel loaded = gson.fromJson(json, PlayerDataModel.class);
-            return loaded != null ? loaded : new PlayerDataModel();
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load player data from MongoDB for " + uuid + ": " + e.getMessage());
             return null;
@@ -94,8 +108,37 @@ public final class MongoStorageBackend implements StorageBackend {
     }
 
     @Override
-    public void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
+    public synchronized void commitAccounts(Map<UUID, PlayerDataModel> accounts) {
+        replayAccounts();
+        List<Document> writes = new ArrayList<>();
+        accounts.forEach((id, data) -> writes.add(new Document("uuid", id.toString()).append("json", gson.toJson(data))));
+        // Single-writer journal also works with standalone MongoDB installations.
+        accountJournal.insertOne(new Document("_id", "pending").append("writes", writes));
+        pendingTransaction = true;
         try {
+            replayAccounts();
+        } catch (RuntimeException failure) {
+            Log.error("Account transaction committed. MongoDB replay pending.", failure);
+        }
+    }
+
+    private void replayAccounts() {
+        if (!pendingTransaction) return;
+        Document pending = accountJournal.find(Filters.eq("_id", "pending")).first();
+        if (pending != null) {
+            for (Document doc : pending.getList("writes", Document.class)) {
+                playersCollection.replaceOne(Filters.eq("uuid", doc.getString("uuid")), doc,
+                        new ReplaceOptions().upsert(true));
+            }
+            accountJournal.deleteOne(Filters.eq("_id", "pending"));
+        }
+        pendingTransaction = false;
+    }
+
+    @Override
+    public synchronized void savePlayerData(@Nonnull UUID uuid, @Nonnull PlayerDataModel data) {
+        try {
+            replayAccounts();
             Document document = new Document("uuid", uuid.toString())
                     .append("json", gson.toJson(data));
             playersCollection.replaceOne(
@@ -104,7 +147,30 @@ public final class MongoStorageBackend implements StorageBackend {
                     new ReplaceOptions().upsert(true)
             );
         } catch (Exception e) {
-            Log.warn("Failed to save player data to MongoDB for " + uuid + ": " + e.getMessage());
+            throw new IllegalStateException("Failed to save player data to MongoDB for " + uuid, e);
+        }
+    }
+
+    @Override
+    public void forEachPlayerData(java.util.function.BiConsumer<UUID, PlayerDataModel> consumer) {
+        try (var cursor = playersCollection.find().projection(Projections.include("uuid", "json"))
+                .batchSize(256).iterator()) {
+            while (cursor.hasNext()) {
+                Document document = cursor.next();
+                UUID id;
+                PlayerDataModel data;
+                try {
+                    id = UUID.fromString(document.getString("uuid"));
+                    data = gson.fromJson(document.getString("json"), PlayerDataModel.class);
+                    if (data == null) continue;
+                } catch (RuntimeException invalid) {
+                    Log.warn("Skipping invalid MongoDB player record during report scan: " + invalid.getMessage());
+                    continue;
+                }
+                consumer.accept(id, data);
+            }
+        } catch (Exception failure) {
+            throw new IllegalStateException("MongoDB player report scan failed", failure);
         }
     }
 
@@ -178,12 +244,13 @@ public final class MongoStorageBackend implements StorageBackend {
             Document document = auctionHouseCollection.find(Filters.eq("id", "global")).first();
             if (document == null) return new AuctionHouseDataModel();
             String json = document.getString("json");
-            if (json == null || json.isBlank()) return new AuctionHouseDataModel();
+            if (json == null || json.isBlank()) throw new IllegalStateException("Missing shared record payload");
             AuctionHouseDataModel loaded = gson.fromJson(json, AuctionHouseDataModel.class);
-            return loaded != null ? loaded : new AuctionHouseDataModel();
+            if (loaded == null) throw new IllegalStateException("Null shared record");
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load auction house data from MongoDB: " + e.getMessage());
-            return new AuctionHouseDataModel();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -197,7 +264,7 @@ public final class MongoStorageBackend implements StorageBackend {
                     new ReplaceOptions().upsert(true)
             );
         } catch (Exception e) {
-            Log.warn("Failed to save auction house data to MongoDB: " + e.getMessage());
+            throw new IllegalStateException("Auction checkpoint failed in MongoStorageBackend", e);
         }
     }
 
@@ -208,12 +275,13 @@ public final class MongoStorageBackend implements StorageBackend {
             Document document = staffActivityCollection.find(Filters.eq("id", "global")).first();
             if (document == null) return new StaffActivityLogDataModel();
             String json = document.getString("json");
-            if (json == null || json.isBlank()) return new StaffActivityLogDataModel();
+            if (json == null || json.isBlank()) throw new IllegalStateException("Missing shared record payload");
             StaffActivityLogDataModel loaded = gson.fromJson(json, StaffActivityLogDataModel.class);
-            return loaded != null ? loaded : new StaffActivityLogDataModel();
+            if (loaded == null) throw new IllegalStateException("Null shared record");
+            return loaded;
         } catch (Exception e) {
             Log.warn("Failed to load staff activity from MongoDB: " + e.getMessage());
-            return new StaffActivityLogDataModel();
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
     }
 
@@ -227,7 +295,7 @@ public final class MongoStorageBackend implements StorageBackend {
                     new ReplaceOptions().upsert(true)
             );
         } catch (Exception e) {
-            Log.warn("Failed to save staff activity to MongoDB: " + e.getMessage());
+            throw new IllegalStateException("Failed to save staff activity to MongoDB", e);
         }
     }
 
@@ -246,20 +314,25 @@ public final class MongoStorageBackend implements StorageBackend {
                                                    @Nonnull Class<T> type) {
         Map<String, T> out = new HashMap<>();
         try {
-            for (Document document : collection.find()) {
+            Document pointer = collection.find(Filters.eq("_id", "__hex_snapshot")).first();
+            String generation = pointer == null ? null : pointer.getString("current");
+            if (pointer != null && generation == null) throw new IllegalStateException("Invalid snapshot pointer");
+            var filter = generation == null ? Filters.exists("_hexGeneration", false)
+                    : Filters.eq("_hexGeneration", generation);
+            for (Document document : collection.find(filter)) {
                 String key = document.getString(keyField);
-                String json = document.getString("json");
-                if (key == null || key.isBlank() || json == null || json.isBlank()) {
-                    continue;
+                T parsed = gson.fromJson(document.getString("json"), type);
+                if (key == null || key.isBlank() || parsed == null || out.put(key, parsed) != null) {
+                    throw new IllegalStateException("Invalid or duplicate shared record");
                 }
-                T parsed = gson.fromJson(json, type);
-                if (parsed != null) {
-                    out.put(key, parsed);
-                }
+            }
+            if (pointer != null && out.size() != pointer.getInteger("count")) {
+                throw new IllegalStateException("Incomplete MongoDB snapshot");
             }
         } catch (Exception e) {
             Log.warn("Failed to load data from MongoDB collection '" + collection.getNamespace().getCollectionName()
                     + "': " + e.getMessage());
+            throw new IllegalStateException("Shared storage data could not be loaded", e);
         }
         return out;
     }
@@ -268,22 +341,31 @@ public final class MongoStorageBackend implements StorageBackend {
                                          @Nonnull String keyField,
                                          @Nonnull Map<String, T> values) {
         try {
-            collection.deleteMany(new Document());
-            if (values.isEmpty()) {
-                return;
-            }
-            List<Document> documents = new ArrayList<>(values.size());
-            for (Map.Entry<String, T> entry : values.entrySet()) {
-                String key = entry.getKey();
-                if (key == null || key.isBlank()) continue;
-                documents.add(new Document(keyField, key).append("json", gson.toJson(entry.getValue())));
-            }
-            if (!documents.isEmpty()) {
-                collection.insertMany(documents);
+            // One row per value avoids MongoDB's per-document size limit on a whole shop catalogue.
+            String generation = UUID.randomUUID().toString();
+            List<Document> staged = new ArrayList<>(values.size());
+            values.forEach((key, value) -> staged.add(new Document("_hexGeneration", generation)
+                    .append(keyField, key).append("json", gson.toJson(value))));
+            var pointerId = Filters.eq("_id", "__hex_snapshot");
+            Document old = collection.find(pointerId).first();
+            String current = old == null ? null : old.getString("current");
+            if (!staged.isEmpty()) collection.insertMany(staged);
+            Document replacement = new Document("_id", "__hex_snapshot").append("current", generation)
+                    .append("previous", current).append("count", staged.size());
+            if (old == null) {
+                collection.insertOne(replacement);
+            } else {
+                var expected = Filters.and(pointerId, Filters.eq("current", current));
+                if (collection.replaceOne(expected, replacement).getMatchedCount() != 1) {
+                    throw new IllegalStateException("Concurrent MongoDB snapshot update");
+                }
+                String obsolete = old.getString("previous");
+                if (obsolete != null && !obsolete.equals(current) && !obsolete.equals(generation)) {
+                    collection.deleteMany(Filters.eq("_hexGeneration", obsolete));
+                }
             }
         } catch (Exception e) {
-            Log.warn("Failed to save data to MongoDB collection '" + collection.getNamespace().getCollectionName()
-                    + "': " + e.getMessage());
+            throw new IllegalStateException("Failed to save data to " + collection.getNamespace(), e);
         }
     }
 

@@ -100,7 +100,8 @@ public final class EconomyRewardListener {
                 }
                 return;
             }
-            economy.deposit(player.getUuid(), reward);
+            if (!economy.tryDeposit(player.getUuid(), reward)) return;
+            economy.flow(player.getUuid(),"CREATE_BLOCK",reward);
             sendPopup(player, reward, config, economy);
             if (config.isEconomyRewardsDebug()) {
                 Log.info("[HyEssentialsX] Block reward: id=" + blockId + " group=" + group + " reward=" + reward);
@@ -190,7 +191,8 @@ public final class EconomyRewardListener {
             long reward = resolveMobReward(ref, store, config.getEconomyMobRewards(), config.getEconomyMobDefaultReward());
             if (reward <= 0L) return;
 
-            economy.deposit(attackerId, reward);
+            if (!economy.tryDeposit(attackerId, reward)) return;
+            economy.flow(attackerId,"CREATE_MOB",reward);
             PlayerRef attacker = Universe.get().getPlayer(attackerId);
             if (attacker != null) {
                 sendPopup(attacker, reward, config, economy);

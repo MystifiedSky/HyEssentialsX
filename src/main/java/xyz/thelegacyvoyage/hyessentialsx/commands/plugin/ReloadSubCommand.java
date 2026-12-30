@@ -18,6 +18,7 @@ public class ReloadSubCommand extends CommandBase {
     public ReloadSubCommand() {
         super("reload", "Reload plugin configuration");
         this.setPermissionGroups();
+        setAllowsExtraArguments(true);
         xyz.thelegacyvoyage.hyessentialsx.util.CommandPermissionUtil.apply(this, PERMISSION_NODE);
     }
 
@@ -38,12 +39,27 @@ public class ReloadSubCommand extends CommandBase {
             return;
         }
 
+        try {
+            var changed=plugin.getConfigManager().previewReload();
+            if (context.getInputString().strip().split("\\s+").length>2) {
+                context.sendMessage(Message.raw("Preview only. Changed keys: "+changed.size()));
+                changed.stream().limit(40).forEach(k->context.sendMessage(Message.raw(k)));
+                context.sendMessage(Message.raw("Restart for storage and hologram enablement changes. Added or unknown keys start with +."));
+                return;
+            }
+        } catch (Exception invalid) {
+            context.sendMessage(Message.raw("Invalid configuration. Reload cancelled. Check JSON, language files, commands.yml and setting types."));
+            return;
+        }
         context.sendMessage(Message.raw("Reloading HyEssentialsX..."));
 
         plugin.reloadPlugin();
+        if (plugin.getConfigManager().isHologramRestartPending()) {
+            context.sendMessage(Message.raw("Restart the server to apply the change to holograms.enabled."));
+        }
 
         context.sendMessage(Message.raw("HyEssentialsX reloaded successfully!"));
-        context.sendMessage(Message.raw("Note: adding/removing custom commands or changing storage type requires a server restart."));
+        context.sendMessage(Message.raw("Restart after changing storage type."));
     }
 }
 

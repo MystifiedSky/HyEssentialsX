@@ -15,9 +15,13 @@ public final class CommandWrapperUtil {
     private CommandWrapperUtil() {}
 
     public static void mirrorCommandShape(@Nonnull AbstractCommand wrapper, @Nonnull AbstractCommand delegate) {
+        mirrorCommandShape(wrapper,delegate,delegate.getAliases());
+    }
+
+    public static void mirrorCommandShape(AbstractCommand wrapper,AbstractCommand delegate,Collection<String> aliases) {
         ensureRegistration(delegate);
 
-        for (String alias : delegate.getAliases()) {
+        for (String alias : aliases) {
             wrapper.addAliases(alias);
         }
 
@@ -26,6 +30,9 @@ public final class CommandWrapperUtil {
             wrapper.requirePermission(permission);
         }
         copyField(wrapper, delegate, "openToEveryone");
+        // Post-registration guards must retain the original owner and compound permission query.
+        copyField(wrapper, delegate, "owner");
+        copyField(wrapper, delegate, "permission");
 
         copyListField(wrapper, delegate, "requiredArguments");
         copyMapField(wrapper, delegate, "optionalArguments");

@@ -225,7 +225,7 @@ public final class FlyNoFallListener {
         private boolean isFlyEnabled(@Nonnull ArchetypeChunk<EntityStore> chunk,
                                      int index,
                                      @Nonnull PlayerRef playerRef) {
-            if (flyManager.isEnabled(playerRef.getUuid())) return true;
+            if (flyManager.isEnabled(playerRef.getUuid()) || flyManager.safeLanding(playerRef.getUuid())) return true;
             MovementManager movementManager = chunk.getComponent(index, MovementManager.getComponentType());
             if (movementManager == null) return false;
             MovementSettings settings = movementManager.getSettings();

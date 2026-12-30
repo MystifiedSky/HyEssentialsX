@@ -74,6 +74,9 @@ public final class TpahereCommand extends AbstractPlayerCommand {
             return;
         }
 
+        if (tpManager.unavailable(target.getUuid(),playerRef.getUuid())) {
+            Messages.errKey(context,"player.not_found",java.util.Map.of()); return;
+        }
         boolean created = tpManager.addTpaHereRequest(playerRef.getUuid(), target.getUuid());
         if (!created) {
             Messages.warnKey(context, "tpa.request.pending", java.util.Map.of("player", target.getUsername()));

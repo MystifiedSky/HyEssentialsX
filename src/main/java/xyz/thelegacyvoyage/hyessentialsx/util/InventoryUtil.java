@@ -43,19 +43,73 @@ public final class InventoryUtil {
 
     @Nonnull
     public static List<ItemStack> applyKit(@Nonnull Inventory inventory, @Nonnull List<KitItemModel> items) {
-        ItemContainer container = getCombinedInventory(inventory);
-        if (container == null) return List.of();
-
-        List<ItemStack> overflow = new ArrayList<>();
-        for (KitItemModel model : items) {
-            ItemStack stack = toItemStack(model);
-            if (stack == null) continue;
-            if (!tryAddToPreferredOrContainer(container, model.getSlot(), stack)) {
-                overflow.add(stack);
-            }
+        List<ItemStack> stacks = new ArrayList<>();
+        for (KitItemModel item : items) {
+            ItemStack stack = toItemStack(item);
+            if (stack != null) stacks.add(stack);
         }
-        return overflow;
+        ItemContainer container = getCombinedInventory(inventory);
+        if (container == null) return stacks;
+        boolean applied = InventoryTransaction.run(List.of(container), () -> {
+            int index = 0;
+            for (KitItemModel item : items) {
+                if (item.getItemId() == null || item.getItemId().isBlank()) continue;
+                ItemStack stack=stacks.get(index++);
+                ItemContainer preferred = switch (item.getSection()) {
+                    case "armor" -> inventory.getArmor();
+                    case "hotbar" -> inventory.getHotbar();
+                    case "utility" -> inventory.getUtility();
+                    case "storage" -> inventory.getStorage();
+                    case "tools" -> inventory.getTools();
+                    default -> container;
+                };
+                if (preferred!=null && preferred!=container && item.getSlot()>=0 && item.getSlot()<preferred.getCapacity()
+                        && preferred.getItemStack(item.getSlot())==null) {
+                    if (!tryAddToPreferredOrContainer(preferred,item.getSlot(),stack)) return false;
+                } else if (!tryAddToPreferredOrContainer(container,preferred==container?item.getSlot():-1,stack)) return false;
+            }
+            return true;
+        });
+        return applied ? List.of() : stacks;
     }
+
+    public static Inventory inventoryOf(com.hypixel.hytale.server.core.entity.entities.Player player) {
+        return player.getInventory();
+    }
+
+    public static boolean swapLoadout(Inventory inventory, List<KitItemModel> items, boolean exact,
+                                       java.util.function.BooleanSupplier commit) {
+        var slots=getCombinedInventory(inventory);
+        if (slots==null) return false;
+        return InventoryTransaction.run(List.of(slots),()->{
+            for (short i=0;i<slots.getCapacity();i++) {
+                if (slots.getItemStack(i)==null) continue;
+                var removed=slots.setItemStackForSlot(i,null);
+                if (removed==null || !removed.succeeded()) return false;
+            }
+            if (exact) {
+                for (var model:items) {
+                    if (model.getSlot()<0 || model.getSlot()>=slots.getCapacity()) return false;
+                    if (model.getMetadataJson()!=null) BsonDocument.parse(model.getMetadataJson());
+                    var inserted=slots.setItemStackForSlot(model.getSlot(),toItemStack(model));
+                    if (inserted==null || !inserted.succeeded()) return false;
+                }
+            } else if (!applyKit(inventory,items).isEmpty()) return false;
+            return commit.getAsBoolean();
+        });
+    }
+
+    public static boolean addItemStacksAtomically(Inventory inventory, List<ItemStack> stacks) {
+        ItemContainer container = getCombinedInventory(inventory);
+        return container != null && InventoryTransaction.run(List.of(container), () -> InventoryTransaction.insert(container, stacks));
+    }
+
+    public static List<ItemStack> shopStacks(List<ShopItemModel> items) {
+        List<ItemStack> stacks = new ArrayList<>();
+        for (var entry : InventoryTransaction.requirements(items).entrySet()) stacks.add(new ItemStack(entry.getKey(), entry.getValue()));
+        return stacks;
+    }
+
 
     public static void clear(@Nonnull Inventory inventory) {
         inventory.clear();
@@ -87,13 +141,18 @@ public final class InventoryUtil {
     }
 
     public static int repairInHand(@Nonnull Inventory inventory) {
-        ItemStack held = inventory.getItemInHand();
+        return repairSlot(inventory.getHotbar(),inventory.getActiveHotbarSlot(),inventory.getItemInHand());
+    }
+
+    public static int repairInHand(com.hypixel.hytale.server.core.inventory.InventoryComponent.Hotbar bar) {
+        return bar==null?0:repairSlot(bar.getInventory(),bar.getActiveSlot(),bar.getActiveItem());
+    }
+
+    private static int repairSlot(ItemContainer hotbar, short slot, ItemStack held) {
         if (held == null || held.isEmpty()) return 0;
         if (held.getMaxDurability() <= 0) return 0;
         if (held.getDurability() >= held.getMaxDurability()) return 0;
 
-        byte slot = inventory.getActiveHotbarSlot();
-        ItemContainer hotbar = inventory.getHotbar();
         if (hotbar == null) return 0;
 
         ItemStack fixed = new ItemStack(
@@ -103,8 +162,8 @@ public final class InventoryUtil {
                 held.getMaxDurability(),
                 held.getMetadata()
         );
-        hotbar.setItemStackForSlot(slot, fixed);
-        return 1;
+        var repaired=hotbar.setItemStackForSlot(slot, fixed);
+        return repaired!=null && repaired.succeeded()?1:0;
     }
 
     private static ItemStack toItemStack(@Nonnull KitItemModel model) {
@@ -116,6 +175,8 @@ public final class InventoryUtil {
             } catch (Exception ignored) {
             }
         }
+        if (meta==null && model.getMaxDurability()==0 && model.getDurability()==0)
+            return new ItemStack(model.getItemId(),model.getQuantity());
         return new ItemStack(
                 model.getItemId(),
                 model.getQuantity(),
@@ -229,55 +290,11 @@ public final class InventoryUtil {
     }
 
     public static boolean hasItems(@Nonnull Inventory inventory, @Nonnull List<ShopItemModel> items) {
-        if (items.isEmpty()) return true;
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String itemId = item.getItemId();
-            int qty = item.getQuantity();
-            if (itemId.isBlank() || qty <= 0) continue;
-            if (countItem(inventory, itemId) < qty) {
-                return false;
-            }
-        }
-        return true;
+        return InventoryTransaction.has(getCombinedInventory(inventory), items);
     }
 
     public static boolean removeItems(@Nonnull Inventory inventory, @Nonnull List<ShopItemModel> items) {
-        if (items.isEmpty()) return true;
-        if (!hasItems(inventory, items)) return false;
-        ItemContainer container = getCombinedInventory(inventory);
-        if (container == null) return false;
-
-        for (ShopItemModel item : items) {
-            if (item == null) continue;
-            String itemId = item.getItemId();
-            int remaining = item.getQuantity();
-            if (itemId.isBlank() || remaining <= 0) continue;
-
-            short cap = container.getCapacity();
-            for (short i = 0; i < cap && remaining > 0; i++) {
-                ItemStack stack = container.getItemStack(i);
-                if (stack == null || stack.isEmpty()) continue;
-                if (!itemId.equals(stack.getItemId())) continue;
-
-                int removeAmount = Math.min(remaining, Math.max(0, stack.getQuantity()));
-                if (removeAmount <= 0) continue;
-
-                int newQty = stack.getQuantity() - removeAmount;
-                if (newQty <= 0) {
-                    setSlotEmpty(container, i);
-                } else {
-                    ItemStack updated = cloneWithQuantity(stack, newQty);
-                    container.setItemStackForSlot(i, updated);
-                }
-                remaining -= removeAmount;
-            }
-
-            if (remaining > 0) {
-                return false;
-            }
-        }
-        return true;
+        return InventoryTransaction.remove(getCombinedInventory(inventory), items);
     }
 
     public static boolean addItems(@Nonnull Inventory inventory, @Nonnull List<ShopItemModel> items) {
@@ -310,8 +327,8 @@ public final class InventoryUtil {
     public static boolean clearActiveHand(@Nonnull Inventory inventory) {
         ItemContainer hotbar = inventory.getHotbar();
         if (hotbar == null) return false;
-        setSlotEmpty(hotbar, inventory.getActiveHotbarSlot());
-        return true;
+        var tx = hotbar.setItemStackForSlot(inventory.getActiveHotbarSlot(), null);
+        return tx != null && tx.succeeded();
     }
 
     @Nonnull
@@ -344,7 +361,7 @@ public final class InventoryUtil {
     }
 
     @Nullable
-    private static ItemContainer getCombinedInventory(@Nonnull Inventory inventory) {
+    public static ItemContainer getCombinedInventory(@Nonnull Inventory inventory) {
         List<ItemContainer> containers = new ArrayList<>(6);
         addContainer(containers, inventory.getArmor());
         addContainer(containers, inventory.getHotbar());

@@ -19,7 +19,6 @@ import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.NPCPlugin;
 import com.hypixel.hytale.server.npc.components.NPCComponent;
-import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import it.unimi.dsi.fastutil.Pair;
 import org.joml.Vector3d;
 import org.joml.Vector3i;
@@ -318,11 +317,11 @@ public final class ShopNpcEntityUtil {
                                                 @Nonnull ShopModel shop,
                                                 @Nonnull ShopNpcModel npcModel) {
         Queue<Ref<EntityStore>> toRemove = new ConcurrentLinkedQueue<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
-                if (npc == null || !matchesShopNpc(store, ref, npc, shop, npcModel)) {
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
+                if (npc == null || !matchesShopNpc(store, ref, shop, npcModel)) {
                     return;
                 }
                 toRemove.add(ref);
@@ -348,10 +347,10 @@ public final class ShopNpcEntityUtil {
             names.add(rawName.toLowerCase(Locale.ROOT));
         }
         Queue<Ref<EntityStore>> toRemove = new ConcurrentLinkedQueue<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc != null && matchesName(store, ref, names)) {
                     toRemove.add(ref);
                 }
@@ -365,11 +364,11 @@ public final class ShopNpcEntityUtil {
                                             @Nonnull ShopModel shop,
                                             @Nonnull ShopNpcModel npcModel) {
         AtomicInteger count = new AtomicInteger(0);
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
-                if (npc != null && matchesShopNpc(store, ref, npc, shop, npcModel)) {
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
+                if (npc != null && matchesShopNpc(store, ref, shop, npcModel)) {
                     count.incrementAndGet();
                 }
             } catch (Exception ignored) {
@@ -389,14 +388,14 @@ public final class ShopNpcEntityUtil {
                                                   @Nonnull String keepNpcId) {
         Set<String> names = shopNames(shop);
         Queue<Ref<EntityStore>> toRemove = new ConcurrentLinkedQueue<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc == null || !matchesName(store, ref, names)) {
                     return;
                 }
-                UUID uuid = ServerCompatUtil.getUuid(npc);
+                UUID uuid = getNpcUuid(store, ref);
                 String currentId = uuid == null ? "" : uuid.toString();
                 if (!keepNpcId.isBlank() && keepNpcId.equalsIgnoreCase(currentId)) {
                     return;
@@ -457,14 +456,14 @@ public final class ShopNpcEntityUtil {
         }
 
         AtomicReference<Ref<EntityStore>> found = new AtomicReference<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             if (found.get() != null) {
                 return;
             }
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
-                if (npc != null && uuid.equals(ServerCompatUtil.getUuid(npc))) {
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
+                if (npc != null && uuid.equals(getNpcUuid(store, ref))) {
                     found.set(ref);
                 }
             } catch (Exception ignored) {
@@ -487,14 +486,14 @@ public final class ShopNpcEntityUtil {
         }
         Vector3i preferredPosition = npcModel != null ? npcModel.getPosition() : fallbackPosition;
         List<NpcCandidate> candidates = new ArrayList<>();
-        store.forEachEntityParallel(NPCEntity.getComponentType(), (index, chunk, commandBuffer) -> {
+        store.forEachEntityParallel(NPCComponent.getComponentType(), (index, chunk, commandBuffer) -> {
             try {
                 Ref<EntityStore> ref = chunk.getReferenceTo(index);
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc == null) {
                     return;
                 }
-                UUID uuid = ServerCompatUtil.getUuid(npc);
+                UUID uuid = getNpcUuid(store, ref);
                 String id = uuid == null ? "" : uuid.toString().toLowerCase(Locale.ROOT);
                 boolean idMatch = !id.isBlank() && modelIds.contains(id);
                 boolean nameMatch = matchesName(store, ref, names);
@@ -532,22 +531,16 @@ public final class ShopNpcEntityUtil {
         return best;
     }
 
-    private static boolean matchesId(@Nonnull NPCEntity npc, @Nonnull String npcId) {
-        if (npcId.isBlank()) {
-            return false;
-        }
-        UUID uuid = ServerCompatUtil.getUuid(npc);
-        return uuid != null && npcId.equalsIgnoreCase(uuid.toString());
-    }
-
     private static boolean matchesShopNpc(@Nonnull Store<EntityStore> store,
                                           @Nonnull Ref<EntityStore> ref,
-                                          @Nonnull NPCEntity npc,
                                           @Nonnull ShopModel shop,
                                           @Nonnull ShopNpcModel npcModel) {
         String npcId = npcModel.getNpcId();
-        if (!npcId.isBlank() && matchesId(npc, npcId)) {
-            return true;
+        if (!npcId.isBlank()) {
+            UUID uuid = getNpcUuid(store, ref);
+            if (uuid != null && npcId.equalsIgnoreCase(uuid.toString())) {
+                return true;
+            }
         }
         return matchesName(store, ref, shopNames(shop));
     }
@@ -651,7 +644,7 @@ public final class ShopNpcEntityUtil {
         } catch (Exception ignored) {
             return false;
         }
-        return store.getComponent(ref, NPCEntity.getComponentType()) != null;
+        return store.getComponent(ref, NPCComponent.getComponentType()) != null;
     }
 
     @Nonnull
@@ -699,7 +692,7 @@ public final class ShopNpcEntityUtil {
     }
 
     @Nullable
-    private static UUID getNpcUuid(@Nonnull Store<EntityStore> store, @Nonnull Ref<EntityStore> ref) {
+    public static UUID getNpcUuid(@Nonnull Store<EntityStore> store, @Nonnull Ref<EntityStore> ref) {
         if (!ref.isValid()) {
             return null;
         }
@@ -814,38 +807,24 @@ public final class ShopNpcEntityUtil {
 
     private static int removeRef(@Nonnull Store<EntityStore> store,
                                  @Nonnull Ref<EntityStore> ref) {
+        if (!ref.isValid()) {
+            return 0;
+        }
         try {
-            NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
-            Ref<EntityStore> removeRef = npc == null ? ref : effectiveRef(npc, ref);
-            NPCComponent component = store.getComponent(removeRef, NPCComponent.getComponentType());
+            NPCComponent component = store.getComponent(ref, NPCComponent.getComponentType());
             if (component != null) {
                 markRemoving(component);
             }
-            store.removeEntity(removeRef, RemoveReason.REMOVE);
-            unregisterRefByRef(removeRef);
-            return 1;
-        } catch (Exception first) {
-            try {
-                store.removeEntity(ref, RemoveReason.REMOVE);
-                unregisterRefByRef(ref);
-                return 1;
-            } catch (Exception ignored) {
-                return 0;
-            }
-        }
-    }
-
-    @Nonnull
-    private static Ref<EntityStore> effectiveRef(@Nonnull NPCEntity npc,
-                                                 @Nonnull Ref<EntityStore> fallback) {
-        try {
-            Ref<EntityStore> entityRef = npc.getReference();
-            if (entityRef != null && entityRef.isValid()) {
-                return entityRef;
-            }
         } catch (Exception ignored) {
+            // Despawn state is best-effort. Still remove the entity directly.
         }
-        return fallback;
+        try {
+            store.removeEntity(ref, RemoveReason.REMOVE);
+            unregisterRefByRef(ref);
+            return 1;
+        } catch (Exception ignored) {
+            return 0;
+        }
     }
 
     private static void markRemoving(@Nonnull NPCComponent npc) {

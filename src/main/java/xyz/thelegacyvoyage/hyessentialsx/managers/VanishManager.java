@@ -9,6 +9,10 @@ public final class VanishManager {
 
     private final ConcurrentHashMap<UUID, Boolean> vanished = new ConcurrentHashMap<>();
 
+    public boolean visibleInList(UUID viewer, UUID subject, boolean seeHidden) {
+        return subject.equals(viewer) || seeHidden || !isEnabled(subject);
+    }
+
     public boolean isEnabled(@Nonnull UUID playerId) {
         return vanished.containsKey(playerId);
     }

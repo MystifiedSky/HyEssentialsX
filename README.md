@@ -54,7 +54,7 @@ For stable server setup instructions, use the wiki first. The README is a projec
 - Java 25 toolchain.
 - Gradle wrapper included in this repository.
 - A compatible Hytale server jar available at one of the paths checked by `build.gradle`, usually `server/HytaleServer.jar` or `libs/HytaleServer.jar`.
-- Hytale server version range currently targeted by the manifest: `^0.8.1`.
+- Hytale server version range currently targeted by the manifest: `^0.8.3`.
 
 To upgrade, stop the server, replace the plugin jar, and start the server again. Keep your hologram and scoreboard source images in place. HyEssentialsX rebuilds an outdated `HyEssentialsX_Assets.zip` from those files before Hytale loads asset packs.
 
@@ -64,6 +64,16 @@ Optional runtime integrations:
 - VaultUnlocked for economy provider compatibility.
 - LuckPerms- or HyperPerms-compatible permission/rank data where supported.
 
+## Upgrade and recovery
+
+Back up the selected storage backend, configuration and original images with the server stopped. Use one writer per player dataset. The plugin stops startup if its configured database cannot initialize. Repair connectivity or permissions and restart. A failed shared read blocks writes to that dataset until a successful reload. Setting `holograms.enabled` requires a restart.
+
+When a payment cannot be committed, check both accounts and the server log before retrying. JSON uses `pending-accounts.json` in the plugin data directory. MongoDB uses the prefixed `account_journal` collection. Preserve pending records for automatic replay. SQLite and MySQL/MariaDB use a database transaction. MongoDB stores shared data in generations, so back up the entire collection, including its active pointer. Restore the pre-upgrade backup before downgrading.
+
+Keep hologram and scoreboard sources. The previous generated pack is saved as `HyEssentialsX-backups/HyEssentialsX_Assets.zip.previous` beside the mods directory. If generation fails, repair the reported image or directory before restarting.
+
+For command delivery, `rewardProgress` in player data records the next zero-based command index. A negative value marks a command whose completion was not confirmed. Stop the server and back up player data before intervention. Check external plugin logs and the player's balance and tier before reconciling a pending effect. Do not replay a partially executed grant blindly.
+
 ## Building
 
 From the repository root:
@@ -71,6 +81,8 @@ From the repository root:
 ```powershell
 .\gradlew build
 ```
+
+The build prints the selected API version and prefers the exact baseline release. Set `-PhytaleServerJar=path/to/HytaleServer.jar` to select a specific compatible JAR. The verification task rejects incompatible releases and compilation treats API removal warnings as errors.
 
 For a quick Java compile check:
 

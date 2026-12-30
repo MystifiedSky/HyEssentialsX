@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'xyz.thelegacyvoyage.hyessentialsx'
-version = '1.6.0'
+version = '1.6.1'
 
 repositories {
     mavenCentral()
@@ -20,23 +20,16 @@ sourceSets {
     }
 }
 
-// Server JAR location - update this path if needed
 def serverJarPath = file('libs/HytaleServer.jar')
-def projectServerJar = file('server/HytaleServer.jar')
-def siblingServerJar = file('../server/HytaleServer.jar')
 def appDataPath = System.getenv('APPDATA')
-def launcherServerJar = appDataPath == null
-        ? null
-        : file("${appDataPath}/Hytale/install/release/package/game/latest/Server/HytaleServer.jar")
-def serverJarCandidates = [launcherServerJar, projectServerJar, serverJarPath, siblingServerJar]
-        .findAll { it != null }
-def existingServerJars = serverJarCandidates.findAll { it.exists() }
-def selectedServerJar
-if (existingServerJars) {
-    selectedServerJar = existingServerJars.max { it.lastModified() }
-} else {
-    selectedServerJar = serverJarPath
-}
+def launcherServerJar = appDataPath == null ? null :
+        file("${appDataPath}/Hytale/install/release/package/game/latest/Server/HytaleServer.jar")
+def baseline = '0.8.3'
+def pluginServerVersionRange = "^${baseline}".toString()
+def overrideJar = providers.gradleProperty('hytaleServerJar').orNull
+def candidates = overrideJar ? [file(overrideJar)] : [
+        file('server/HytaleServer.jar'), launcherServerJar, serverJarPath, file('../server/HytaleServer.jar')
+]
 
 def resolveServerVersionFromJar = { File jarFile ->
     if (jarFile == null || !jarFile.exists()) {
@@ -57,12 +50,29 @@ def resolveServerVersionFromJar = { File jarFile ->
     }
 }
 
-def selectedServerVersion = resolveServerVersionFromJar(selectedServerJar)
-def pluginServerVersionRange = '^0.8.1'
+// Prefer the exact release over a newer compatible patch. Never choose by mtime.
+def supported = { String version ->
+    if (!version || !(version ==~ /[0-9]+[.][0-9]+[.][0-9]+/)) return false
+    def parts = version.tokenize('.').collect { it.toInteger() }
+    def min = baseline.tokenize('.').collect { it.toInteger() }
+    parts.take(2) == min.take(2) && parts[2] >= min[2]
+}
+def jars = candidates.findAll { it?.isFile() }.collectEntries { [(it): resolveServerVersionFromJar(it)] }
+def selectedServerJar = (jars.find { it.value == baseline } ?: jars.find { supported(it.value) })?.key
+def selectedServerVersion = jars[selectedServerJar]
+
+tasks.register('verifyServerApi') {
+    doLast {
+        if (selectedServerJar == null) {
+            throw new GradleException("Expected Hytale ${pluginServerVersionRange}, found ${jars}. Set -PhytaleServerJar=path/to/HytaleServer.jar")
+        }
+        logger.lifecycle("Hytale API ${selectedServerVersion} from ${selectedServerJar} (manifest ${pluginServerVersionRange})")
+    }
+}
 
 dependencies {
-    // Prefer the newest available HytaleServer.jar, including the official launcher installation.
-    compileOnly files(selectedServerJar)
+    compileOnly files(selectedServerJar ?: serverJarPath)
+    testImplementation files(selectedServerJar ?: serverJarPath)
     // JSR305 annotations (@Nonnull, @Nullable)
     compileOnly 'com.google.code.findbugs:jsr305:3.0.2'
     compileOnly 'at.helpch:placeholderapi-hytale:1.0.4'
@@ -114,36 +124,27 @@ tasks.named('build') {
     dependsOn shadowJar
 }
 
-// Task to copy server JAR to libs folder if not present
-tasks.register('copyServerJar') {
-    doLast {
-        def destJar = file('libs/HytaleServer.jar')
-        def sources = [launcherServerJar, file('server/HytaleServer.jar'), file('../server/HytaleServer.jar')]
-                .findAll { it != null }
-        def latestSource = sources.findAll { it.exists() }.max { it.lastModified() }
-        if (latestSource == null) {
-            return
-        }
-        if (!destJar.exists() || latestSource.lastModified() > destJar.lastModified()) {
-            copy {
-                from latestSource
-                into 'libs'
-            }
-        }
-    }
+tasks.register('copyServerJar', Copy) {
+    dependsOn 'verifyServerApi'
+    onlyIf { selectedServerJar != serverJarPath }
+    from selectedServerJar ?: serverJarPath
+    into 'libs'
 }
 
 tasks.named('compileJava') {
     dependsOn 'copyServerJar'
+    // Treat newly introduced removal warnings as API compatibility failures.
+    options.compilerArgs.addAll(['-Xlint:removal', '-Werror'])
 }
 
+def manifestVersion = project.version.toString()
 tasks.named('processResources') {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    inputs.property('version', project.version)
+    inputs.property('version', manifestVersion)
     inputs.property('serverVersion', pluginServerVersionRange)
     filesMatching('manifest.json') {
         expand(
-                version: project.version,
+                version: manifestVersion,
                 serverVersion: pluginServerVersionRange
         )
     }
@@ -151,6 +152,7 @@ tasks.named('processResources') {
 
 tasks.named('test') {
     useJUnitPlatform()
+    systemProperty 'java.util.logging.manager', 'com.hypixel.hytale.logger.backend.HytaleLogManager'
 }
 
 // Deploy plugin JAR to server mods folder

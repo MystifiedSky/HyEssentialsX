@@ -1,0 +1,6 @@
+[mcp_servers.hytale-docs]
+command = "cmd"
+args = ["/c", "npx", "hytaledocs-mcp-server"]
+
+[mcp_servers.hytale-docs.env]
+HYTALE_MCP_CACHE_DIR = "C:/Users/MystifiedSky/.hytale-intellij/docs-cache"

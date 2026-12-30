@@ -22,6 +22,7 @@ server/mods/
 server/logs/
 server/world/
 server/
+!/src/main/resources/Server/
 
 docs-cache/
 

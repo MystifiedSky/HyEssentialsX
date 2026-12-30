@@ -2,7 +2,7 @@ package xyz.thelegacyvoyage.hyessentialsx.managers.hologram;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import xyz.thelegacyvoyage.hyessentialsx.managers.hologram.HologramService;
+import com.hypixel.hytale.logger.HytaleLogger;
 import com.hypixel.hytale.assetstore.AssetStore;
 import xyz.thelegacyvoyage.hyessentialsx.util.hologram.ByteArrayCommonAsset;
 import com.hypixel.hytale.assetstore.map.DefaultAssetMap;
@@ -51,7 +51,7 @@ import xyz.thelegacyvoyage.hyessentialsx.util.PluginInfoUtil;
 
 public class ImageManager {
    @Nonnull
-   private final HologramService plugin;
+   private final HytaleLogger logger;
    @Nonnull
    private final Path imagesFolder;
    @Nonnull
@@ -67,8 +67,12 @@ public class ImageManager {
    private static final String SCOREBOARD_ASSET_PREFIX = "Common/UI/Custom/Textures/HyEssentialsX/Scoreboard/";
 
    public ImageManager(@Nonnull HologramService plugin) {
-      this.plugin = plugin;
-      this.pluginDataFolder = plugin.getDataDirectory();
+      this(plugin.getDataDirectory(), plugin.getLogger());
+   }
+
+   private ImageManager(@Nonnull Path hologramFolder, @Nonnull HytaleLogger logger) {
+      this.logger = logger;
+      this.pluginDataFolder = hologramFolder;
       this.imagesFolder = this.pluginDataFolder.resolve("images");
       this.modsFolder = this.findModsFolder(this.pluginDataFolder);
    }
@@ -83,14 +87,30 @@ public class ImageManager {
       return grandParent != null ? grandParent : parent;
    }
 
+   public static void refreshPackBeforeLoad(@Nonnull Path dataFolder, @Nonnull HytaleLogger logger) {
+      ImageManager generator = new ImageManager(dataFolder.resolve("holograms"), logger);
+      Path pack = generator.modsFolder.resolve(ASSETS_ZIP_NAME);
+      if (!Files.isRegularFile(pack, LinkOption.NOFOLLOW_LINKS)) {
+         return;
+      }
+      String version = PluginInfoUtil.getVersion();
+      String serverVersion = PluginInfoUtil.getServerVersion();
+      if ("unknown".equals(version) || "unknown".equals(serverVersion)
+              || isAssetPackCurrent(pack, version, serverVersion)) {
+         return;
+      }
+      logger.at(Level.INFO).log("Refreshing " + ASSETS_ZIP_NAME + " before Hytale loads asset packs.");
+      generator.generateAssetsZip();
+   }
+
    public void initialize() {
       try {
-         this.plugin.getLogger().at(Level.INFO).log("Images folder: " + String.valueOf(this.imagesFolder.toAbsolutePath()));
-         this.plugin.getLogger().at(Level.INFO).log("Mods folder: " + String.valueOf(this.modsFolder.toAbsolutePath()));
-         this.plugin.getLogger().at(Level.INFO).log("Assets zip location: " + String.valueOf(this.modsFolder.resolve(ASSETS_ZIP_NAME)));
+         this.logger.at(Level.INFO).log("Images folder: " + String.valueOf(this.imagesFolder.toAbsolutePath()));
+         this.logger.at(Level.INFO).log("Mods folder: " + String.valueOf(this.modsFolder.toAbsolutePath()));
+         this.logger.at(Level.INFO).log("Assets zip location: " + String.valueOf(this.modsFolder.resolve(ASSETS_ZIP_NAME)));
          if (!Files.exists(this.imagesFolder, new LinkOption[0])) {
             Files.createDirectories(this.imagesFolder);
-            this.plugin.getLogger().at(Level.INFO).log("Created images folder at: " + String.valueOf(this.imagesFolder));
+            this.logger.at(Level.INFO).log("Created images folder at: " + String.valueOf(this.imagesFolder));
             this.createReadme();
          }
 
@@ -104,9 +124,9 @@ public class ImageManager {
          }
 
          if (this.isModelAssetLoaded("HyEssentialsX_Hologram_Billboard")) {
-            this.plugin.getLogger().at(Level.INFO).log("Base billboard ModelAsset is loaded - asset pack is working!");
+            this.logger.at(Level.INFO).log("Base billboard ModelAsset is loaded - asset pack is working!");
          } else {
-            this.plugin.getLogger().at(Level.WARNING).log("Base billboard ModelAsset NOT loaded - run /holo reload and restart server!");
+            this.logger.at(Level.WARNING).log("Base billboard ModelAsset NOT loaded - run /holo reload and restart server!");
          }
 
          Path assetsZip = this.modsFolder.resolve(ASSETS_ZIP_NAME);
@@ -117,23 +137,23 @@ public class ImageManager {
                  assetsZip,
                  pluginVersion,
                  serverVersion)) {
-            this.plugin.getLogger().at(Level.INFO).log(packExists
+            this.logger.at(Level.INFO).log(packExists
                     ? "Asset pack manifest is stale or invalid; regenerating for the current plugin/server version..."
                     : "Generating initial assets zip...");
             this.generateAssetsZip();
             if (packExists && isAssetPackCurrent(assetsZip, pluginVersion, serverVersion)) {
-               this.plugin.getLogger().at(Level.WARNING).log(
+               this.logger.at(Level.WARNING).log(
                        "Updated " + ASSETS_ZIP_NAME + "; restart the server once more to load the refreshed pack manifest.");
             }
          }
 
-         Api var10000 = this.plugin.getLogger().at(Level.INFO);
+         Api var10000 = this.logger.at(Level.INFO);
          int var10001 = this.imageRegistry.size();
          var10000.log("Image system initialized. " + var10001 + " images registered, " + this.imageRegistry.values().stream().filter((i) -> {
             return i.loaded;
          }).count() + " loaded.");
       } catch (IOException var5) {
-         this.plugin.getLogger().at(Level.WARNING).log("Failed to initialize image manager: " + var5.getMessage());
+         this.logger.at(Level.WARNING).log("Failed to initialize image manager: " + var5.getMessage());
       }
 
    }
@@ -157,7 +177,7 @@ public class ImageManager {
                  }
               });
       } catch (IOException var7) {
-         this.plugin.getLogger().at(Level.WARNING).log("Failed to scan images folder: " + var7.getMessage());
+         this.logger.at(Level.WARNING).log("Failed to scan images folder: " + var7.getMessage());
       }
 
       try (Stream<Path> dirs = Files.list(this.imagesFolder)) {
@@ -175,11 +195,11 @@ public class ImageManager {
                             }
                          });
                 } catch (IOException var8) {
-                   this.plugin.getLogger().at(Level.WARNING).log("Failed to scan gif folder: " + var8.getMessage());
+                   this.logger.at(Level.WARNING).log("Failed to scan gif folder: " + var8.getMessage());
                 }
              });
       } catch (IOException var6) {
-         this.plugin.getLogger().at(Level.WARNING).log("Failed to scan gif directories: " + var6.getMessage());
+         this.logger.at(Level.WARNING).log("Failed to scan gif directories: " + var6.getMessage());
       }
 
       return result;
@@ -196,13 +216,13 @@ public class ImageManager {
          String texturePath = "Characters/HologramService/" + textureFileName;
          BufferedImage image = ImageIO.read(imageFile.toFile());
          if (image == null) {
-            this.plugin.getLogger().at(Level.WARNING).log("Could not read image: " + fileName);
+            this.logger.at(Level.WARNING).log("Could not read image: " + fileName);
             return null;
          } else {
             return new ImageManager.ImageFileInfo(imageFile, imageName, modelAssetId, texturePath, image.getWidth(), image.getHeight());
          }
       } catch (IOException var10) {
-         Api var10000 = this.plugin.getLogger().at(Level.WARNING);
+         Api var10000 = this.logger.at(Level.WARNING);
          String var10001 = String.valueOf(imageFile.getFileName());
          var10000.log("Failed to process image: " + var10001 + ": " + var10.getMessage());
          return null;
@@ -212,8 +232,8 @@ public class ImageManager {
    public void generateAssetsZip() {
       Path assetsZip = this.modsFolder.resolve(ASSETS_ZIP_NAME);
       Path tempZip = null;
-      this.plugin.getLogger().at(Level.INFO).log("=== Generating " + ASSETS_ZIP_NAME + " ===");
-      this.plugin.getLogger().at(Level.INFO).log("Output location: " + String.valueOf(assetsZip.toAbsolutePath()));
+      this.logger.at(Level.INFO).log("=== Generating " + ASSETS_ZIP_NAME + " ===");
+      this.logger.at(Level.INFO).log("Output location: " + String.valueOf(assetsZip.toAbsolutePath()));
 
       try {
          Files.createDirectories(this.modsFolder);
@@ -239,39 +259,39 @@ public class ImageManager {
                ImageManager.ImageFileInfo info = (ImageManager.ImageFileInfo)var4.next();
                String textureZipPath = "Common/Characters/HologramService/" + info.modelAssetId + ".png";
                this.addImageToZip(zos, info.path, textureZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added texture: " + textureZipPath);
+               this.logger.at(Level.FINE).log("Added texture: " + textureZipPath);
                String blockyModelJson = this.createBlockyModelJsonString(info.width, info.height, false, false);
                String blockyModelZipPath = "Common/Characters/HologramService/" + info.modelAssetId + ".blockymodel";
                this.addStringToZip(zos, blockyModelJson, blockyModelZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added blockymodel: " + blockyModelZipPath);
+               this.logger.at(Level.FINE).log("Added blockymodel: " + blockyModelZipPath);
                String billboardBlockyModelJson = this.createBlockyModelJsonString(info.width, info.height, true, false);
                String billboardBlockyModelZipPath = "Common/Characters/HologramService/" + info.modelAssetId + "_Billboard.blockymodel";
                this.addStringToZip(zos, billboardBlockyModelJson, billboardBlockyModelZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added billboard blockymodel: " + billboardBlockyModelZipPath);
+               this.logger.at(Level.FINE).log("Added billboard blockymodel: " + billboardBlockyModelZipPath);
                String dsBlockyModelJson = this.createBlockyModelJsonString(info.width, info.height, false, true);
                String dsBlockyModelZipPath = "Common/Characters/HologramService/" + info.modelAssetId + "_DoubleSided.blockymodel";
                this.addStringToZip(zos, dsBlockyModelJson, dsBlockyModelZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added doublesided blockymodel: " + dsBlockyModelZipPath);
+               this.logger.at(Level.FINE).log("Added doublesided blockymodel: " + dsBlockyModelZipPath);
                String billboardDsBlockyModelJson = this.createBlockyModelJsonString(info.width, info.height, true, true);
                String billboardDsBlockyModelZipPath = "Common/Characters/HologramService/" + info.modelAssetId + "_Billboard_DoubleSided.blockymodel";
                this.addStringToZip(zos, billboardDsBlockyModelJson, billboardDsBlockyModelZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added billboard+doublesided blockymodel: " + billboardDsBlockyModelZipPath);
+               this.logger.at(Level.FINE).log("Added billboard+doublesided blockymodel: " + billboardDsBlockyModelZipPath);
                String modelAssetJson = this.createModelAssetJsonString(info.modelAssetId, info.texturePath, info.width, info.height, false, false);
                String modelAssetZipPath = "Server/Models/" + info.modelAssetId + ".json";
                this.addStringToZip(zos, modelAssetJson, modelAssetZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added model asset: " + modelAssetZipPath);
+               this.logger.at(Level.FINE).log("Added model asset: " + modelAssetZipPath);
                String billboardModelAssetJson = this.createModelAssetJsonString(info.modelAssetId + "_Billboard", info.texturePath, info.width, info.height, true, false);
                String billboardModelAssetZipPath = "Server/Models/" + info.modelAssetId + "_Billboard.json";
                this.addStringToZip(zos, billboardModelAssetJson, billboardModelAssetZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added billboard model asset: " + billboardModelAssetZipPath);
+               this.logger.at(Level.FINE).log("Added billboard model asset: " + billboardModelAssetZipPath);
                String dsModelAssetJson = this.createModelAssetJsonString(info.modelAssetId + "_DoubleSided", info.texturePath, info.width, info.height, false, true);
                String dsModelAssetZipPath = "Server/Models/" + info.modelAssetId + "_DoubleSided.json";
                this.addStringToZip(zos, dsModelAssetJson, dsModelAssetZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added doublesided model asset: " + dsModelAssetZipPath);
+               this.logger.at(Level.FINE).log("Added doublesided model asset: " + dsModelAssetZipPath);
                String billboardDsModelAssetJson = this.createModelAssetJsonString(info.modelAssetId + "_Billboard_DoubleSided", info.texturePath, info.width, info.height, true, true);
                String billboardDsModelAssetZipPath = "Server/Models/" + info.modelAssetId + "_Billboard_DoubleSided.json";
                this.addStringToZip(zos, billboardDsModelAssetJson, billboardDsModelAssetZipPath);
-               this.plugin.getLogger().at(Level.FINE).log("Added billboard+doublesided model asset: " + billboardDsModelAssetZipPath);
+               this.logger.at(Level.FINE).log("Added billboard+doublesided model asset: " + billboardDsModelAssetZipPath);
             }
          } catch (Throwable var24) {
             try {
@@ -288,13 +308,13 @@ public class ImageManager {
          tempZip = null;
          this.assetPackRestartRequired = true;
          if (replacedWhileLocked) {
-            this.plugin.getLogger().at(Level.WARNING).log(
+            this.logger.at(Level.WARNING).log(
                     "Hytale had the existing asset pack open, so it was safely backed up and refreshed in place.");
          }
-         this.plugin.getLogger().at(Level.INFO).log("=== Successfully created " + ASSETS_ZIP_NAME + " ===");
-         this.plugin.getLogger().at(Level.INFO).log("Contains " + imageFiles.size() + " custom image(s) (with billboard variants)");
+         this.logger.at(Level.INFO).log("=== Successfully created " + ASSETS_ZIP_NAME + " ===");
+         this.logger.at(Level.INFO).log("Contains " + imageFiles.size() + " custom image(s) (with billboard variants)");
       } catch (IOException var25) {
-         this.plugin.getLogger().at(Level.SEVERE).withCause(var25).log("Failed to generate assets zip: " + var25.getMessage());
+         this.logger.at(Level.SEVERE).withCause(var25).log("Failed to generate assets zip: " + var25.getMessage());
       } finally {
          if (tempZip != null) {
             try {
@@ -395,14 +415,14 @@ public class ImageManager {
       label43: {
          try {
             if (is == null) {
-               this.plugin.getLogger().at(Level.WARNING).log("Resource not found in JAR: " + resourcePath);
+               this.logger.at(Level.WARNING).log("Resource not found in JAR: " + resourcePath);
                break label43;
             }
 
             zos.putNextEntry(new ZipEntry(zipPath));
             is.transferTo(zos);
             zos.closeEntry();
-            this.plugin.getLogger().at(Level.FINE).log("Added from JAR: " + zipPath);
+            this.logger.at(Level.FINE).log("Added from JAR: " + zipPath);
          } catch (Throwable var8) {
             if (is != null) {
                try {
@@ -445,7 +465,7 @@ public class ImageManager {
          ImageIO.write(image, "png", output);
          return output.toByteArray();
       } catch (IOException var4) {
-         this.plugin.getLogger().at(Level.WARNING).log("Failed to convert image to PNG: " + file.getFileName() + ": " + var4.getMessage());
+         this.logger.at(Level.WARNING).log("Failed to convert image to PNG: " + file.getFileName() + ": " + var4.getMessage());
          return null;
       }
    }
@@ -492,14 +512,14 @@ public class ImageManager {
                        zos.write(pngBytes);
                        zos.closeEntry();
                     } else {
-                       this.plugin.getLogger().at(Level.WARNING).log("Failed to convert scoreboard image to PNG: " + p.getFileName());
+                       this.logger.at(Level.WARNING).log("Failed to convert scoreboard image to PNG: " + p.getFileName());
                     }
                  } catch (Exception var6) {
-                    this.plugin.getLogger().at(Level.WARNING).log("Failed to add scoreboard texture: " + p.getFileName() + ": " + var6.getMessage());
+                    this.logger.at(Level.WARNING).log("Failed to add scoreboard texture: " + p.getFileName() + ": " + var6.getMessage());
                  }
               });
       } catch (IOException var4) {
-         this.plugin.getLogger().at(Level.WARNING).log("Failed to scan scoreboard textures: " + var4.getMessage());
+         this.logger.at(Level.WARNING).log("Failed to scan scoreboard textures: " + var4.getMessage());
       }
    }
 
@@ -602,7 +622,7 @@ public class ImageManager {
       String normalizedName = imageName.toLowerCase().replaceAll("[^a-z0-9_]", "_");
       ImageManager.ImageData imageData = (ImageManager.ImageData)this.imageRegistry.get(normalizedName);
       if (imageData == null) {
-         this.plugin.getLogger().at(Level.WARNING).log("Image not found: " + imageName + ". Make sure to place the PNG in the images folder and run /holo reload.");
+         this.logger.at(Level.WARNING).log("Image not found: " + imageName + ". Make sure to place the PNG in the images folder and run /holo reload.");
          return null;
       } else {
          String modelAssetId = imageData.modelAssetId;
@@ -618,19 +638,19 @@ public class ImageManager {
             String fallbackId = null;
             if (billboard && doubleSided && this.isModelAssetLoaded(imageData.modelAssetId + "_Billboard")) {
                fallbackId = imageData.modelAssetId + "_Billboard";
-               this.plugin.getLogger().at(Level.WARNING).log("Billboard+DoubleSided variant for '" + imageName + "' not loaded. Using billboard variant.");
+               this.logger.at(Level.WARNING).log("Billboard+DoubleSided variant for '" + imageName + "' not loaded. Using billboard variant.");
             } else if (billboard && this.isModelAssetLoaded(imageData.modelAssetId)) {
                fallbackId = imageData.modelAssetId;
-               this.plugin.getLogger().at(Level.WARNING).log("Billboard variant for '" + imageName + "' not loaded. Using regular model.");
+               this.logger.at(Level.WARNING).log("Billboard variant for '" + imageName + "' not loaded. Using regular model.");
             } else if (doubleSided && this.isModelAssetLoaded(imageData.modelAssetId)) {
                fallbackId = imageData.modelAssetId;
-               this.plugin.getLogger().at(Level.WARNING).log("DoubleSided variant for '" + imageName + "' not loaded. Using regular model.");
+               this.logger.at(Level.WARNING).log("DoubleSided variant for '" + imageName + "' not loaded. Using regular model.");
             } else if (this.isModelAssetLoaded(imageData.modelAssetId)) {
                fallbackId = imageData.modelAssetId;
             }
 
             if (fallbackId == null) {
-               this.plugin.getLogger().at(Level.WARNING).log("Image '" + imageName + "' is registered but not yet loaded. Run /holo reload and restart the server.");
+               this.logger.at(Level.WARNING).log("Image '" + imageName + "' is registered but not yet loaded. Run /holo reload and restart the server.");
                return null;
             }
 
@@ -640,13 +660,13 @@ public class ImageManager {
          try {
             ModelAsset modelAsset = (ModelAsset)ModelAsset.getAssetMap().getAsset(modelAssetId);
             if (modelAsset == null) {
-               this.plugin.getLogger().at(Level.WARNING).log("ModelAsset not found: " + modelAssetId);
+               this.logger.at(Level.WARNING).log("ModelAsset not found: " + modelAssetId);
                return null;
             } else {
                return Model.createScaledModel(modelAsset, scale);
             }
          } catch (Exception var9) {
-            this.plugin.getLogger().at(Level.WARNING).log("Failed to create image model for " + imageName + ": " + var9.getMessage());
+            this.logger.at(Level.WARNING).log("Failed to create image model for " + imageName + ": " + var9.getMessage());
             return null;
          }
       }
@@ -689,7 +709,7 @@ public class ImageManager {
       try {
          Files.writeString(readmePath, readme, new OpenOption[0]);
       } catch (IOException var4) {
-         this.plugin.getLogger().at(Level.FINE).log("Could not create README: " + var4.getMessage());
+         this.logger.at(Level.FINE).log("Could not create README: " + var4.getMessage());
       }
 
    }
@@ -726,7 +746,7 @@ public class ImageManager {
    }
 
    public void reload(boolean liveReload) {
-      this.plugin.getLogger().at(Level.INFO).log("Reloading image registry...");
+      this.logger.at(Level.INFO).log("Reloading image registry...");
       this.imageRegistry.clear();
       List<ImageManager.ImageFileInfo> imageFiles = this.scanImageFiles();
       Iterator var3 = imageFiles.iterator();
@@ -740,7 +760,7 @@ public class ImageManager {
       this.generateAssetsZip();
       if (liveReload) {
          int loaded = this.loadAssetsLive(imageFiles);
-         this.plugin.getLogger().at(Level.INFO).log("Live loaded " + loaded + " image assets!");
+         this.logger.at(Level.INFO).log("Live loaded " + loaded + " image assets!");
          Iterator var8 = imageFiles.iterator();
 
          while(var8.hasNext()) {
@@ -752,7 +772,7 @@ public class ImageManager {
          }
       }
 
-      Api var10000 = this.plugin.getLogger().at(Level.INFO);
+      Api var10000 = this.logger.at(Level.INFO);
       int var10001 = this.imageRegistry.size();
       var10000.log("Image registry reloaded! " + var10001 + " images registered, " + this.imageRegistry.values().stream().filter((i) -> {
          return i.loaded;
@@ -766,14 +786,14 @@ public class ImageManager {
       try {
          CommonAssetModule commonAssetModule = CommonAssetModule.get();
          if (commonAssetModule == null) {
-            this.plugin.getLogger().at(Level.WARNING).log("CommonAssetModule not available for live reload");
+            this.logger.at(Level.WARNING).log("CommonAssetModule not available for live reload");
             return 0;
          }
 
          AssetStore<String, ModelAsset, DefaultAssetMap<String, ModelAsset>> modelAssetStore = ModelAsset.getAssetStore();
          List<ModelAsset> modelAssetsToLoad = new ArrayList();
          List<CommonAsset> assetsToSend = new ArrayList();
-         this.plugin.getLogger().at(Level.INFO).log("=== Starting Live Asset Load ===");
+         this.logger.at(Level.INFO).log("=== Starting Live Asset Load ===");
          Iterator var8 = imageFiles.iterator();
 
          byte[] baseTextureBytes;
@@ -790,36 +810,36 @@ public class ImageManager {
                ByteArrayCommonAsset textureAsset = new ByteArrayCommonAsset(textureName, baseTextureBytes);
                commonAssetModule.addCommonAsset(packName, textureAsset, false);
                assetsToSend.add(textureAsset);
-               this.plugin.getLogger().at(Level.FINE).log("Live loaded texture: " + textureName);
+               this.logger.at(Level.FINE).log("Live loaded texture: " + textureName);
                String blockyModelJson = this.createBlockyModelJsonString(info.width, info.height, false);
                byte[] blockyModelBytes = blockyModelJson.getBytes(StandardCharsets.UTF_8);
                String blockyModelName = "Characters/HologramService/" + info.modelAssetId + ".blockymodel";
                ByteArrayCommonAsset blockyModelAsset = new ByteArrayCommonAsset(blockyModelName, blockyModelBytes);
                commonAssetModule.addCommonAsset(packName, blockyModelAsset, false);
                assetsToSend.add(blockyModelAsset);
-               this.plugin.getLogger().at(Level.FINE).log("Live loaded blockymodel: " + blockyModelName);
+               this.logger.at(Level.FINE).log("Live loaded blockymodel: " + blockyModelName);
                String billboardBlockyModelJson = this.createBlockyModelJsonString(info.width, info.height, true);
                byte[] billboardBlockyModelBytes = billboardBlockyModelJson.getBytes(StandardCharsets.UTF_8);
                String billboardBlockyModelName = "Characters/HologramService/" + info.modelAssetId + "_Billboard.blockymodel";
                ByteArrayCommonAsset billboardBlockyModelAsset = new ByteArrayCommonAsset(billboardBlockyModelName, billboardBlockyModelBytes);
                commonAssetModule.addCommonAsset(packName, billboardBlockyModelAsset, false);
                assetsToSend.add(billboardBlockyModelAsset);
-               this.plugin.getLogger().at(Level.FINE).log("Live loaded billboard blockymodel: " + billboardBlockyModelName);
+               this.logger.at(Level.FINE).log("Live loaded billboard blockymodel: " + billboardBlockyModelName);
                ModelAsset regularModelAsset = this.createModelAsset(info.modelAssetId, info.texturePath, info.width, info.height, false);
                if (regularModelAsset != null) {
                   modelAssetsToLoad.add(regularModelAsset);
-                  this.plugin.getLogger().at(Level.FINE).log("Prepared ModelAsset: " + info.modelAssetId);
+                  this.logger.at(Level.FINE).log("Prepared ModelAsset: " + info.modelAssetId);
                }
 
                ModelAsset billboardModelAsset = this.createModelAsset(info.modelAssetId + "_Billboard", info.texturePath, info.width, info.height, true);
                if (billboardModelAsset != null) {
                   modelAssetsToLoad.add(billboardModelAsset);
-                  this.plugin.getLogger().at(Level.FINE).log("Prepared ModelAsset: " + info.modelAssetId + "_Billboard");
+                  this.logger.at(Level.FINE).log("Prepared ModelAsset: " + info.modelAssetId + "_Billboard");
                }
 
                ++loadedCount;
             } catch (Exception var26) {
-               var10000 = this.plugin.getLogger().at(Level.WARNING);
+               var10000 = this.logger.at(Level.WARNING);
                String var10001 = info.imageName;
                var10000.log("Failed to live load image " + var10001 + ": " + var26.getMessage());
             }
@@ -833,7 +853,7 @@ public class ImageManager {
                ByteArrayCommonAsset baseModelAsset = new ByteArrayCommonAsset("Characters/HyEssentialsX_Hologram_Billboard.blockymodel", baseModelBytes);
                commonAssetModule.addCommonAsset(packName, baseModelAsset, false);
                assetsToSend.add(baseModelAsset);
-               this.plugin.getLogger().at(Level.FINE).log("Live loaded base billboard model");
+               this.logger.at(Level.FINE).log("Live loaded base billboard model");
             }
 
             InputStream baseTextureStream = this.getClass().getClassLoader().getResourceAsStream("Common/Characters/HyEssentialsX_Hologram_Billboard.png");
@@ -843,36 +863,36 @@ public class ImageManager {
                ByteArrayCommonAsset baseTextureAsset = new ByteArrayCommonAsset("Characters/HyEssentialsX_Hologram_Billboard.png", baseTextureBytes);
                commonAssetModule.addCommonAsset(packName, baseTextureAsset, false);
                assetsToSend.add(baseTextureAsset);
-               this.plugin.getLogger().at(Level.FINE).log("Live loaded base billboard texture");
+               this.logger.at(Level.FINE).log("Live loaded base billboard texture");
             }
          } catch (Exception var25) {
-            this.plugin.getLogger().at(Level.WARNING).log("Failed to live load base assets: " + var25.getMessage());
+            this.logger.at(Level.WARNING).log("Failed to live load base assets: " + var25.getMessage());
          }
 
          if (!modelAssetsToLoad.isEmpty()) {
             try {
                modelAssetStore.loadAssets(packName, modelAssetsToLoad);
-               this.plugin.getLogger().at(Level.INFO).log("Loaded " + modelAssetsToLoad.size() + " ModelAssets into asset store");
+               this.logger.at(Level.INFO).log("Loaded " + modelAssetsToLoad.size() + " ModelAssets into asset store");
             } catch (Exception var24) {
-               this.plugin.getLogger().at(Level.WARNING).log("Failed to load ModelAssets: " + var24.getMessage());
+               this.logger.at(Level.WARNING).log("Failed to load ModelAssets: " + var24.getMessage());
             }
          }
 
          if (!assetsToSend.isEmpty() && Universe.get().getPlayerCount() > 0) {
             try {
-               var10000 = this.plugin.getLogger().at(Level.INFO);
+               var10000 = this.logger.at(Level.INFO);
                int var33 = assetsToSend.size();
                var10000.log("Sending " + var33 + " assets to " + Universe.get().getPlayerCount() + " players...");
                commonAssetModule.sendAssets(assetsToSend, false);
-               this.plugin.getLogger().at(Level.INFO).log("Sent all HologramService assets (without global rebuild)");
+               this.logger.at(Level.INFO).log("Sent all HologramService assets (without global rebuild)");
             } catch (Exception var23) {
-               this.plugin.getLogger().at(Level.WARNING).log("Failed to send assets: " + var23.getMessage());
+               this.logger.at(Level.WARNING).log("Failed to send assets: " + var23.getMessage());
             }
          }
 
-         this.plugin.getLogger().at(Level.INFO).log("=== Live Asset Load Complete ===");
+         this.logger.at(Level.INFO).log("=== Live Asset Load Complete ===");
       } catch (Exception var27) {
-         this.plugin.getLogger().at(Level.SEVERE).withCause(var27).log("Live asset loading failed: " + var27.getMessage());
+         this.logger.at(Level.SEVERE).withCause(var27).log("Live asset loading failed: " + var27.getMessage());
       }
 
       return loadedCount;
@@ -918,13 +938,13 @@ public class ImageManager {
          boundingBoxField.set(modelAsset, hitBox);
          return modelAsset;
       } catch (Exception var25) {
-         this.plugin.getLogger().at(Level.WARNING).withCause(var25).log("Failed to create ModelAsset " + modelAssetId + ": " + var25.getMessage());
+         this.logger.at(Level.WARNING).withCause(var25).log("Failed to create ModelAsset " + modelAssetId + ": " + var25.getMessage());
          return null;
       }
    }
 
    public void liveReload() {
-      this.plugin.getLogger().at(Level.INFO).log("Performing live reload of image assets...");
+      this.logger.at(Level.INFO).log("Performing live reload of image assets...");
       this.reload(true);
    }
 

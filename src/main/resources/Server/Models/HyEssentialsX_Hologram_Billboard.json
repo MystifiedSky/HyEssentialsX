@@ -1,0 +1,12 @@
+{
+  "Model": "Characters/HyEssentialsX_Hologram_Billboard.blockymodel",
+  "Texture": "Characters/HyEssentialsX_Hologram_Billboard.png",
+  "MinScale": 1.0,
+  "MaxScale": 100.0,
+  "EyeHeight": 0.0,
+  "CrouchOffset": 0.0,
+  "HitBox": {
+    "Min": { "X": -0.5, "Y": 0.0, "Z": -0.01 },
+    "Max": { "X": 0.5, "Y": 1.0, "Z": 0.01 }
+  }
+}

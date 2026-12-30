@@ -18,6 +18,7 @@ import com.hypixel.hytale.server.core.modules.interaction.Interactions;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopNpcModel;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopModel;
@@ -48,13 +49,13 @@ public final class ShopNpcFixTask {
     public void start() {
         stop();
         AtomicInteger bootstrapRuns = new AtomicInteger();
-        bootstrapTask = HytaleServer.SCHEDULED_EXECUTOR.scheduleAtFixedRate(() -> {
+        bootstrapTask = HytaleServer.get().getTaskScheduler().scheduleAtFixedRate(() -> {
             safeFixAll("bootstrap");
             if (bootstrapRuns.incrementAndGet() >= 30) {
                 cancelBootstrap();
             }
         }, 1L, 2L, TimeUnit.SECONDS);
-        periodicTask = HytaleServer.SCHEDULED_EXECUTOR.scheduleAtFixedRate(
+        periodicTask = HytaleServer.get().getTaskScheduler().scheduleAtFixedRate(
                 () -> safeFixAll("periodic"),
                 30L,
                 30L,
@@ -190,14 +191,18 @@ public final class ShopNpcFixTask {
                 states.sprinting = false;
                 states.onGround = true;
             }
-            npc.setDespawnTime(Float.MAX_VALUE);
-            npc.setDespawning(false);
+            NPCComponent component = store.getComponent(npcRef, NPCComponent.getComponentType());
+            if (component == null) {
+                return;
+            }
+            component.setDespawnTime(Float.MAX_VALUE);
+            component.setDespawning(false);
             Vector3i blockPos = loc.getPosition();
             Vector3d leashPos = new Vector3d(blockPos.x() + 0.5D, blockPos.y(), blockPos.z() + 0.5D);
-            npc.setLeashPoint(leashPos);
+            component.setLeashPoint(leashPos);
             TransformComponent transform = store.getComponent(npcRef, TransformComponent.getComponentType());
             if (transform != null && transform.getRotation() != null) {
-                npc.setLeashHeading(transform.getRotation().yaw());
+                component.setLeashHeading(transform.getRotation().yaw());
             }
             refreshStoredNpcId(npc, loc);
             ShopNpcInteractionRegistry.applyNpcInteractions(store, npcRef);
@@ -237,7 +242,7 @@ public final class ShopNpcFixTask {
         });
         for (Ref<EntityStore> ref : toRemove) {
             try {
-                NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
+                NPCComponent npc = store.getComponent(ref, NPCComponent.getComponentType());
                 if (npc != null) {
                     npc.setToDespawn();
                     npc.setDespawning(true);

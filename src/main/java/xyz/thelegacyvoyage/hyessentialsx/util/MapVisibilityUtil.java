@@ -1,6 +1,5 @@
 package xyz.thelegacyvoyage.hyessentialsx.util;
 
-import com.hypixel.hytale.server.core.entity.entities.Player;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.world.World;
@@ -40,11 +39,7 @@ public final class MapVisibilityUtil {
 
     private static void applyForViewerSync(@Nonnull PlayerRef viewer,
                                            @Nonnull VanishManager vanishManager) {
-        Player player = viewer.getComponent(Player.getComponentType());
-        if (player == null) {
-            return;
-        }
-        WorldMapTracker tracker = player.getWorldMapTracker();
+        WorldMapTracker tracker = viewer.getWorldMapTracker();
         if (tracker == null) {
             return;
         }

@@ -23,6 +23,7 @@ import com.hypixel.hytale.server.core.modules.interaction.interaction.config.ser
 import com.hypixel.hytale.server.core.universe.Universe;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.HyEssentialsXPlugin;
 import xyz.thelegacyvoyage.hyessentialsx.models.ShopNpcModel;
@@ -264,7 +265,10 @@ public final class ShopNpcInteractionRegistry {
         org.joml.Vector3d pos = transform != null ? transform.getPosition() : null;
         if (pos == null) {
             try {
-                pos = npc.getLeashPoint();
+                NPCComponent component = store.getComponent(npcRef, NPCComponent.getComponentType());
+                if (component != null) {
+                    pos = component.getLeashPoint();
+                }
             } catch (Exception ignored) {
             }
         }

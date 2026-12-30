@@ -54,7 +54,9 @@ For stable server setup instructions, use the wiki first. The README is a projec
 - Java 25 toolchain.
 - Gradle wrapper included in this repository.
 - A compatible Hytale server jar available at one of the paths checked by `build.gradle`, usually `server/HytaleServer.jar` or `libs/HytaleServer.jar`.
-- Hytale server version range currently targeted by the manifest: `^0.6.3`.
+- Hytale server version range currently targeted by the manifest: `^0.8.1`.
+
+To upgrade, stop the server, replace the plugin jar, and start the server again. Keep your hologram and scoreboard source images in place. HyEssentialsX rebuilds an outdated `HyEssentialsX_Assets.zip` from those files before Hytale loads asset packs.
 
 Optional runtime integrations:
 

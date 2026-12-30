@@ -85,7 +85,7 @@ public final class ShopPlacementUtil {
 
         boolean cancelled = false;
         try {
-            PlaceBlockEvent event = new PlaceBlockEvent(inHand, target, RotationTuple.NONE);
+            PlaceBlockEvent event = new PlaceBlockEvent(world.getChunkStore(), inHand, target, RotationTuple.NONE);
             store.invoke(ref, event);
             cancelled = event.isCancelled();
         } catch (Exception e) {

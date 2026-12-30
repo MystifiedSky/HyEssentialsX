@@ -6,6 +6,7 @@ import com.hypixel.hytale.component.Store;
 import com.hypixel.hytale.protocol.InteractionType;
 import com.hypixel.hytale.protocol.MovementStates;
 import com.hypixel.hytale.server.core.HytaleServer;
+import com.hypixel.hytale.server.core.entity.UUIDComponent;
 import com.hypixel.hytale.server.core.Message;
 import com.hypixel.hytale.server.core.entity.Frozen;
 import com.hypixel.hytale.server.core.entity.nameplate.Nameplate;
@@ -17,6 +18,7 @@ import com.hypixel.hytale.server.core.modules.interaction.Interactions;
 import com.hypixel.hytale.server.core.universe.world.World;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
 import com.hypixel.hytale.server.npc.NPCPlugin;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import it.unimi.dsi.fastutil.Pair;
 import org.joml.Vector3d;
@@ -69,7 +71,7 @@ public final class ShopNpcEntityUtil {
         if (npcRef == null) {
             return false;
         }
-        NPCEntity npc = store.getComponent(npcRef, NPCEntity.getComponentType());
+        NPCComponent npc = store.getComponent(npcRef, NPCComponent.getComponentType());
         if (npc == null) {
             return false;
         }
@@ -103,10 +105,10 @@ public final class ShopNpcEntityUtil {
             ShopNpcModel existingModel = preferredNpc != null ? preferredNpc : firstNpcInWorld(shop, worldName);
             Ref<EntityStore> existingRef = resolveShopNpcRef(world, store, shop, existingModel, basePos);
             if (existingRef != null) {
-                NPCEntity existingNpc = store.getComponent(existingRef, NPCEntity.getComponentType());
+                NPCComponent existingNpc = store.getComponent(existingRef, NPCComponent.getComponentType());
                 if (existingNpc != null) {
                     moveNpc(store, existingRef, existingNpc, position, rotation, basePos, displayName);
-                    UUID npcUuid = ServerCompatUtil.getUuid(existingNpc);
+                    UUID npcUuid = getNpcUuid(store, existingRef);
                     if (npcUuid == null) {
                         return NpcLifecycleResult.failed("existing npc uuid missing");
                     }
@@ -138,18 +140,18 @@ public final class ShopNpcEntityUtil {
             if (npcPlugin == null || roleIndex < 0) {
                 return NpcLifecycleResult.failed("npc plugin unavailable");
             }
-            Pair<Ref<EntityStore>, NPCEntity> npcPair =
+            Pair<Ref<EntityStore>, NPCComponent> npcPair =
                     npcPlugin.spawnEntity(store, roleIndex, position, rotation, null, null);
             if (npcPair == null) {
                 return NpcLifecycleResult.failed("spawn failed");
             }
             Ref<EntityStore> npcRef = npcPair.first();
-            NPCEntity spawnedNpc = npcPair.second();
+            NPCComponent spawnedNpc = npcPair.second();
             applyStableShopNpcComponents(store, npcRef);
             moveNpc(store, npcRef, spawnedNpc, position, rotation, basePos, displayName);
             ShopNpcInteractionRegistry.applyNpcInteractions(store, npcRef);
 
-            UUID spawnedNpcId = ServerCompatUtil.getUuid(spawnedNpc);
+            UUID spawnedNpcId = getNpcUuid(store, npcRef);
             if (spawnedNpcId == null) {
                 removeRef(store, npcRef);
                 return NpcLifecycleResult.failed("spawned npc uuid missing");
@@ -199,17 +201,17 @@ public final class ShopNpcEntityUtil {
             if (npcPlugin == null || roleIndex < 0) {
                 return NpcLifecycleResult.failed("npc plugin unavailable");
             }
-            Pair<Ref<EntityStore>, NPCEntity> npcPair =
+            Pair<Ref<EntityStore>, NPCComponent> npcPair =
                     npcPlugin.spawnEntity(store, roleIndex, position, rotation, null, null);
             if (npcPair == null) {
                 return NpcLifecycleResult.failed("spawn failed");
             }
             Ref<EntityStore> npcRef = npcPair.first();
-            NPCEntity spawnedNpc = npcPair.second();
+            NPCComponent spawnedNpc = npcPair.second();
             applyStableShopNpcComponents(store, npcRef);
             moveNpc(store, npcRef, spawnedNpc, position, rotation, npcModel.getPosition(), displayName);
             ShopNpcInteractionRegistry.applyNpcInteractions(store, npcRef);
-            UUID spawnedNpcId = ServerCompatUtil.getUuid(spawnedNpc);
+            UUID spawnedNpcId = getNpcUuid(store, npcRef);
             if (spawnedNpcId == null) {
                 removeRef(store, npcRef);
                 return NpcLifecycleResult.failed("spawned npc uuid missing");
@@ -242,12 +244,12 @@ public final class ShopNpcEntityUtil {
         if (keep == null) {
             return "";
         }
-        NPCEntity keepNpc = store.getComponent(keep, NPCEntity.getComponentType());
+        NPCComponent keepNpc = store.getComponent(keep, NPCComponent.getComponentType());
         if (keepNpc == null) {
             return "";
         }
         moveNpc(store, keep, keepNpc, position, rotation, basePos, displayName);
-        UUID keepId = ServerCompatUtil.getUuid(keepNpc);
+        UUID keepId = getNpcUuid(store, keep);
         if (keepId == null) {
             return "";
         }
@@ -696,9 +698,18 @@ public final class ShopNpcEntityUtil {
         return null;
     }
 
+    @Nullable
+    private static UUID getNpcUuid(@Nonnull Store<EntityStore> store, @Nonnull Ref<EntityStore> ref) {
+        if (!ref.isValid()) {
+            return null;
+        }
+        UUIDComponent uuid = store.getComponent(ref, UUIDComponent.getComponentType());
+        return uuid == null ? null : uuid.getUuid();
+    }
+
     private static void moveNpc(@Nonnull Store<EntityStore> store,
                                 @Nonnull Ref<EntityStore> ref,
-                                @Nonnull NPCEntity npc,
+                                @Nonnull NPCComponent npc,
                                 @Nonnull Vector3d position,
                                 @Nonnull com.hypixel.hytale.math.vector.Rotation3f rotation,
                                 @Nonnull Vector3i basePos,
@@ -723,7 +734,7 @@ public final class ShopNpcEntityUtil {
                                                    @Nonnull Store<EntityStore> store,
                                                    @Nonnull Ref<EntityStore> ref) {
         for (long delay : new long[]{250L, 1_000L, 3_000L}) {
-            HytaleServer.SCHEDULED_EXECUTOR.schedule(
+            HytaleServer.get().getTaskScheduler().schedule(
                     () -> world.execute(() -> {
                         try {
                             if (!ref.isValid()) {
@@ -806,8 +817,9 @@ public final class ShopNpcEntityUtil {
         try {
             NPCEntity npc = store.getComponent(ref, NPCEntity.getComponentType());
             Ref<EntityStore> removeRef = npc == null ? ref : effectiveRef(npc, ref);
-            if (npc != null) {
-                markRemoving(npc);
+            NPCComponent component = store.getComponent(removeRef, NPCComponent.getComponentType());
+            if (component != null) {
+                markRemoving(component);
             }
             store.removeEntity(removeRef, RemoveReason.REMOVE);
             unregisterRefByRef(removeRef);
@@ -836,7 +848,7 @@ public final class ShopNpcEntityUtil {
         return fallback;
     }
 
-    private static void markRemoving(@Nonnull NPCEntity npc) {
+    private static void markRemoving(@Nonnull NPCComponent npc) {
         npc.setToDespawn();
         npc.setDespawning(true);
         npc.setDespawnTime(0f);

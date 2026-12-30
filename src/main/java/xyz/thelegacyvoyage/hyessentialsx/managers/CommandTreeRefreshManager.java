@@ -110,7 +110,7 @@ public final class CommandTreeRefreshManager {
             oldTask.cancel(false);
         }
         long safeDelay = Math.max(0L, delayMs);
-        ScheduledFuture<?> task = HytaleServer.SCHEDULED_EXECUTOR.schedule(() -> {
+        ScheduledFuture<?> task = HytaleServer.get().getTaskScheduler().schedule(() -> {
             pendingRefreshes.remove(uuid);
             refresh(player);
         }, safeDelay, TimeUnit.MILLISECONDS);

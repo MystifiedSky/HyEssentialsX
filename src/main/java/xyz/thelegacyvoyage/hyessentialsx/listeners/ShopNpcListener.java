@@ -14,6 +14,7 @@ import com.hypixel.hytale.server.core.event.events.player.PlayerMouseButtonEvent
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent;
 import com.hypixel.hytale.server.core.universe.PlayerRef;
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore;
+import com.hypixel.hytale.server.npc.components.NPCComponent;
 import com.hypixel.hytale.server.npc.entities.NPCEntity;
 import xyz.thelegacyvoyage.hyessentialsx.managers.EconomyManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.ShopAdminDraftCache;
@@ -236,8 +237,13 @@ public final class ShopNpcListener {
 
     private org.joml.Vector3d getNpcPosition(@Nonnull NPCEntity npcEntity) {
         try {
-            org.joml.Vector3d leash = npcEntity.getLeashPoint();
-            if (leash != null) return leash;
+            Ref<EntityStore> ref = npcEntity.getReference();
+            if (ref != null && ref.isValid()) {
+                NPCComponent npc = ref.getStore().getComponent(ref, NPCComponent.getComponentType());
+                if (npc != null && npc.getLeashPoint() != null) {
+                    return npc.getLeashPoint();
+                }
+            }
         } catch (Exception ignored) {
         }
         try {

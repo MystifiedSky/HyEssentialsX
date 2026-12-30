@@ -183,6 +183,7 @@ import xyz.thelegacyvoyage.hyessentialsx.managers.WarpManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.WarningEscalationManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.WorldBorderManager;
 import xyz.thelegacyvoyage.hyessentialsx.managers.hologram.HologramService;
+import xyz.thelegacyvoyage.hyessentialsx.managers.hologram.ImageManager;
 import xyz.thelegacyvoyage.hyessentialsx.placeholders.HyEssentialsXPlaceholderExpansion;
 import xyz.thelegacyvoyage.hyessentialsx.ui.AdminCommandCenterContext;
 import xyz.thelegacyvoyage.hyessentialsx.util.ConfigManager;
@@ -207,6 +208,8 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.logging.Level;
 
 public class HyEssentialsXPlugin extends JavaPlugin {
 
@@ -366,6 +369,20 @@ public class HyEssentialsXPlugin extends JavaPlugin {
         registerPlaceholderExpansion();
         VaultUnlockedIntegration.refresh();
         Log.info("[HyEssentialsX] Reload complete.");
+    }
+
+    @Override
+    public CompletableFuture<Void> preLoad() {
+        // AssetModule scans mods during setup, before our own setup or start can run.
+        try {
+            Path original = getDataDirectory();
+            Path current = original.resolveSibling("HyEssentialsX");
+            ImageManager.refreshPackBeforeLoad(Files.isDirectory(current) ? current : original, getLogger());
+        } catch (Exception e) {
+            getLogger().at(Level.WARNING).withCause(e).log(
+                    "Could not refresh the asset pack before loading. Hologram startup will retry.");
+        }
+        return super.preLoad();
     }
 
     @Override

@@ -319,6 +319,7 @@ public final class AutoBroadcastManager {
                 Position position = new Position(playerPos.x, playerPos.y, playerPos.z);
                 SpawnParticleSystem packet = new SpawnParticleSystem(
                         particle.getParticleSystemId(),
+                        null,
                         position,
                         (Direction) null,
                         Math.max(0.1f, particle.getScale()),

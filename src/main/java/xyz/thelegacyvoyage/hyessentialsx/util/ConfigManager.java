@@ -4122,8 +4122,10 @@ public final class ConfigManager {
     }
 
     private void writeJson(@Nonnull Path path, @Nonnull JsonObject data) throws Exception {
-        AtomicFileUtil.writeStringAtomically(path, gson.toJson(data), StandardCharsets.UTF_8);
-        if (!readJsonRoot(path).equals(data)) {
+        String json = gson.toJson(data);
+        AtomicFileUtil.writeStringAtomically(path, json, StandardCharsets.UTF_8);
+        // Reparsed decimals can compare unequal to the original floats (e.g. spawn yaw).
+        if (!Files.readString(path, StandardCharsets.UTF_8).equals(json)) {
             throw new java.io.IOException("Configuration verification failed: " + path.getFileName());
         }
     }
